@@ -60,7 +60,7 @@ Spring Boot Starter，为 OpenFeign 提供**多服务鉴权自动注入**与**�
 - `base-url` 按 `scheme://host:port` 归一化匹配（大小写与默认端口无关），配置的路径段自动作为外层前缀参与匹配
 - 自定义 Token 请求字段名（如 `appId` / `appSecret` 替代 `client_id` / `client_secret`）
 - 从 Token 响应中自定义提取字段路径（如 `data.accessToken`），自动解析过期时间
-- Token 过期自动驱逐缓存并重试（默认 HTTP 401 / 421 / 423，可通过配置自定义状态码；同一 `{service}:{client}` 的驱逐有 30 秒冷却，冷却期内直接抛不可重试异常，详见「过期令牌的识别」；默认 Retryer 可被自定义 Bean 覆盖）
+- Token 过期自动驱逐缓存（默认 HTTP 401 / 421 / 423；同一 `{service}:{client}` 的驱逐有 30 秒冷却）。默认只重试 `GET`、`HEAD`、`OPTIONS`，详见[重试与请求重放](#97-重试与请求重放)。
 - 支持从响应体中解析业务状态码识别过期令牌（需配置 `response-status-field`，仅对非 2xx 响应生效，详见「过期令牌的识别」）
 - 静态固定 Header：在 YAML 中配置 `request-headers`（业务请求）与 `token-request-headers`（Token 请求）
 - 动态 Header 注入：实现 `HeaderCustomizer` 接口，按服务维度注入任意动态计算的 Header
@@ -92,7 +92,7 @@ feign-auth
 | **客户端凭证（Client）** | 一组 `id` / `secret`。一个服务下可有多组，按路径前缀路由 | 缓存键后半段、取号请求参数 |
 | **兜底（Fallback）** | 路径前缀都不命中时使用的那一项。服务级兜底受 `base-url` 的路径范围限制 | 服务级（api-key 无前缀）/ 客户端级（oauth2 有默认凭证） |
 | **缓存键** | `{服务名}:{clientId}`，令牌按它存取 | 本地 Map 与 Redis 共用 |
-| **重放（Replay）** | 令牌过期时清缓存并把请求再发一次 | `ErrorDecoder` + Feign `Retryer` |
+| **重放（Replay）** | 令牌过期并成功清缓存后，由重试器决定是否把请求再发一次 | `ErrorDecoder` + Feign `Retryer` |
 
 > **服务名与 `@FeignClient(name=...)` 没有任何绑定关系。** 服务名只用于配置引用、缓存键、日志与定制器。真正决定「哪个请求用哪套配置」的是 **base-url 的 authority + 路径前缀**。
 
@@ -115,7 +115,7 @@ Feign 业务请求
    │     2. 判定是否为「令牌过期」：HTTP 码命中 expired-token-statuses
    │        或（OAuth2 且配了 response-status-field）响应体字段值命中
    │     3. 命中 → 驱逐缓存：
-   │          驱逐成功 → 抛 RetryableException → Feign Retryer 重放一次
+   │          驱逐成功 → 抛 RetryableException → 由 Feign Retryer 决定是否重放
    │          冷却期内/缓存已空 → 抛不可重试的 FeignAuthTokenException
    │     4. 未命中 → 抛 FeignAuthTokenException（cause 保留原始 FeignException）
    │
@@ -461,7 +461,7 @@ feign-auth:
 | `expire-ahead-seconds` | long | `60` | OAuth2 | 提前多少秒刷新令牌；必须 ≥ 0 |
 | `token-field` | String | 无 | OAuth2 | 从令牌响应提取 access token 的点分路径 |
 | `token-expires-in-seconds` | Long | 无 | OAuth2 | 显式指定令牌 TTL（秒）；设置时必须 > 0 |
-| `expired-token-statuses` | List\<Integer\> | `[401, 421, 423]` | OAuth2 | 触发「令牌过期 → 驱逐 → 重放」的状态码 |
+| `expired-token-statuses` | List\<Integer\> | `[401, 421, 423]` | OAuth2 | 触发令牌驱逐的状态码；是否重放由 `Retryer` 决定 |
 | `response-status-field` | String | 无 | OAuth2 | 当 HTTP 码不命中时，从响应体读取业务状态码的字段路径 |
 | `path-prefixes` | List\<String\> | 空 | **仅 API Key** | 该 API Key 服务生效的路径前缀；为空即兜底 |
 | `clients` | List | 空 | OAuth2 | 客户端凭证列表，至少一个 |
@@ -1159,7 +1159,7 @@ auth:
 判定过期后：
 
 1. 调用 `invalidateToken` 删除缓存；
-2. 删除成功 → 抛 `RetryableException`，Feign 的 `Retryer` 重放请求，重新取号并注入新令牌；
+2. 删除成功 → 抛 `RetryableException`，由 Feign 的 `Retryer` 决定是否重放；即使不重放，下次调用也会重新取号；
 3. 删除失败（冷却期内或缓存已空）→ 抛不可重试的 `FeignAuthTokenException`，消息含 `token eviction skipped (cooldown or cache empty), request not retried`。
 
 同一 `{服务名}:{clientId}` 的驱逐有 **30 秒冷却**（**常量**，硬编码）：
@@ -1171,15 +1171,16 @@ auth:
 
 ### 9.7 重试与请求重放
 
-starter 默认注册一个 Feign `Retryer`（最多 2 次尝试，退避 100ms ~ 1s），以下两种情况会**重放整个请求**：
+Starter 的默认 Feign `Retryer` 只允许 `GET`、`HEAD`、`OPTIONS` 重放，含首次调用最多 2 次尝试（初始退避参数 100ms，等待上限 1s）。它处理两类失败：
 
-1. **Token 过期**：收到 401 / 421 / 423（或 `expired-token-statuses` 配置的状态码）时，starter 驱逐缓存 token 并抛出 `RetryableException`，Feign 携带新 token 重发一次。
-2. **网络类错误**：连接/读取超时等 I/O 异常同样会被默认 Retryer 重试。
+1. **Token 过期**：成功驱逐后，允许重放的方法可重新取号并携带新令牌重发。
+2. **传输错误**：Feign 把连接中断、读取超时等 I/O 异常包装成 `RetryableException`，适用同样的方法限制和次数上限。
 
-重放带来的两个约束需要使用方知晓：
+**默认不重放写请求。** `POST`、`PUT`、`PATCH`、`DELETE` 等请求即使收到过期响应或遇到 I/O 异常，也直接把异常交给调用方，不会再次发送。过期令牌仍会驱逐；只添加 `Idempotency-Key` 请求头不会启用重放。
 
-- **非幂等接口**：POST 创建订单等请求若在服务端已实际处理、但响应未按预期返回（超时、401 歧义），重放会造成重复提交。建议为非幂等接口设计幂等键。
-- **HeaderCustomizer 副作用**：每次重试都会重新执行 `RequestInterceptor`，因此 `HeaderCustomizer` 每次尝试都会再跑一遍——HMAC 时间戳、nonce、签名计数器会被消耗两次。定制器应保持无副作用（纯读取、纯计算）；若必须消费一次性凭据，请关闭自动重放或让凭据服务对同一请求幂等。
+此限制仅适用于 Starter 的默认重试器。若底层 HTTP 客户端或外层框架另有重试策略，也要检查其写请求重放规则。若读方法实际存在业务副作用，请关闭自动重放。
+
+每次重放都会重新执行 `RequestInterceptor` 和 `HeaderCustomizer`。若定制器必须消费一次性凭据，请关闭重放或确保同一业务请求幂等。
 
 ### 9.8 关闭或自定义重放
 
@@ -1201,7 +1202,7 @@ public interface OrdersClient { ... }
 
 `Retryer.NEVER_RETRY` 会一并关掉 Token 过期后的那次重放：驱逐仍会发生（缓存被清、下次取号拿到新令牌），但当前请求直接把异常抛给业务方。
 
-若只想控制次数，用 `new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), n)`，其中 `n` 是含首次调用在内的总尝试数（starter 默认 `n = 2`；`n = 1` 即不重放）。注意无参的 `new Retryer.Default()` 是 `n = 5`，不能用来关闭重放。
+自定义 `Retryer` 会替换默认的方法限制。只调整次数时，也应保留按方法的过滤，不要直接替换成无方法限制的 `Retryer.Default`。只有服务端明确保证幂等时，才为对应客户端和接口显式启用写请求重放；使用幂等键时，每次尝试必须复用同一个键，并设置有限的尝试次数。
 
 `configuration` 数组中自定义配置要排在 `FeignClientConfig` 之前；若顺序无法保证，可给自定义 Retryer 加 `@Primary`。
 
@@ -1374,7 +1375,7 @@ auth:
   clients: [{ id: c, secret: s }]
 ```
 
-响应 `400 {"code":10001,"msg":"token expired"}` → 驱逐并重放。
+响应 `400 {"code":10001,"msg":"token expired"}` → 驱逐，是否重放由 `Retryer` 决定。
 
 **自定义过期状态码**（某些网关用 `419` 或 `403` 表示令牌失效）：
 
@@ -1510,14 +1511,7 @@ public TokenFetcher tokenFetcher(FeignAuthProperties properties,
 }
 ```
 
-**只调整重试次数**（总共 3 次尝试：首次 + 2 次重试）：
-
-```java
-@Bean
-public Retryer threeAttemptsRetryer() {
-    return new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 3);
-}
-```
+**自定义重试次数**：配置客户端专属的 `Retryer` 时，应同时限制允许重发的方法，见 [9.8](#98-关闭或自定义重放)。
 
 ---
 
@@ -1664,7 +1658,7 @@ GET feign-auth:token:<服务名>:<clientId>
 - [ ] `token-url` 使用 HTTPS；生产环境不放宽证书校验。
 - [ ] 客户端密钥不写在代码库中，用环境变量/配置中心注入（`${ORDER_SECRET}`）。
 - [ ] `fail-on-no-match` 保持默认 `true`；确需放行时记录到期时间与原因。
-- [ ] 非幂等接口已设计幂等键，或已关闭自动重放。
+- [ ] 若为写请求启用了自定义重放，服务端已提供幂等保障，且每次尝试复用相同幂等键。
 - [ ] `HeaderCustomizer` 无副作用（重试会重复执行）。
 - [ ] 多实例部署使用 `cache.provider: redis`，并确认 Redis 访问控制（令牌为明文）。
 - [ ] `cache.redis.key-prefix` 按应用隔离，避免与其他系统共用键空间。
@@ -1809,7 +1803,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | `expires_in` 搜索深度 | `3` 层 | `OAuth2TokenResponseParser` |
 | 本地锁分段数 | `64` | `LocalLockProvider` |
 | Redis 锁 TTL / 重试 | `30` 秒 / `200ms` × `60` | `RedisLockProvider` |
-| 默认 Retryer | `2` 次尝试，初始间隔 `100ms`，上限 `1s` | `FeignClientConfig` |
+| 默认 Retryer | 仅 `GET`、`HEAD`、`OPTIONS`；最多 `2` 次尝试，初始退避参数 `100ms`，等待上限 `1s` | `SafeMethodRetryer` |
 | WARN 去重表上限 | `32` 个 key | `WarnThrottle` |
 | URL 派生值缓存上限 | `256` 条 | `ServiceMatcher` |
 | Token 字段查找顺序 | `access_token` → `accessToken` → `token` | `OAuth2TokenResponseParser` |

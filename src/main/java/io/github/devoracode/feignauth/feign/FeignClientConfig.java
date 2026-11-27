@@ -13,8 +13,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.util.Assert;
 
-import java.util.concurrent.TimeUnit;
-
 /**
  * 注册认证请求拦截器、错误解码器与重试器的 Feign 客户端配置。
  *
@@ -64,7 +62,7 @@ public class FeignClientConfig {
 	@Bean
 	@ConditionalOnMissingBean(Retryer.class)
 	public Retryer feignAuthRetryer() {
-		return new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2);
+		return new SafeMethodRetryer();
 	}
 
 }

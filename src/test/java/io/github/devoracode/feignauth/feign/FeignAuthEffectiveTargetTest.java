@@ -180,7 +180,7 @@ class FeignAuthEffectiveTargetTest {
         Orders orders = Feign.builder()
             .requestInterceptor(new FeignAuthRequestInterceptor(matcher, tokenFetcher, new HeaderManager(), properties))
             .errorDecoder(new FeignAuthErrorDecoder(matcher, tokenFetcher, new ObjectMapper()))
-            .retryer(new Retryer.Default(1, 1, 2))
+            .retryer(new SafeMethodRetryer())
             .client((request, options) -> {
                 requests.add(request);
                 return response(request, requests.size() == 1 ? 401 : 200);

@@ -110,7 +110,7 @@ class FeignAuthStatusMessageTest {
 	}
 
 	@Test
-	void evictedTokenMessageAnnouncesTheRetry() {
+	void evictedTokenMessageDoesNotPromiseAReplay() {
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
 		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(true);
 
@@ -118,8 +118,7 @@ class FeignAuthStatusMessageTest {
 				.handle("MeasureClient#get", response(401, BASE_URL + "/api/measure/read/1"));
 
 		assertThat(exception).isInstanceOf(RetryableException.class);
-		assertThat(messageOf(exception)).isEqualTo("FeignAuth: service 'measure' returned 401,"
-				+ " OAuth2 token cache evicted, retrying request");
+		assertThat(messageOf(exception)).isEqualTo("FeignAuth: service 'measure' returned 401, OAuth2 token cache evicted");
 	}
 
 	@Test

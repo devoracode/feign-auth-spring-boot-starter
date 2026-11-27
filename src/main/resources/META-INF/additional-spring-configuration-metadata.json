@@ -85,7 +85,7 @@
     {
       "name": "feign-auth.services.*.auth.expired-token-statuses",
       "type": "java.util.List<java.lang.Integer>",
-      "description": "Status codes treated as an expired token, evicting the cached token and retrying once. Matched against the HTTP response status and, when response-status-field is set, also against the value of that response-body field, so business status codes such as 10001 are allowed there. Only non-2xx responses are inspected. When unset or empty, the built-in default [401, 421, 423] applies.",
+      "description": "Status codes treated as an expired token, triggering token eviction. Whether the request is replayed depends on the configured Feign Retryer. Matched against the HTTP response status and, when response-status-field is set, also against the value of that response-body field, so business status codes such as 10001 are allowed there. Only non-2xx responses are inspected. When unset or empty, the built-in default [401, 421, 423] applies.",
       "defaultValue": [401, 421, 423]
     },
     {

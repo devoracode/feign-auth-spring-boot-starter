@@ -52,9 +52,9 @@ final class FeignAuthStatusHandler {
 
 	/**
 	 * 处理 HTTP 错误响应。
-	 * <p>当状态码为 421 或 423 且服务使用 OAuth2 时，会淘汰缓存的 token 并返回
-	 * {@link RetryableException} 以触发重试；若该令牌的淘汰正处于冷却期，则返回
-	 * 不可重试的原始错误。对于其他 4xx/5xx 状态码，返回带有
+	 * <p>检测到 OAuth2 令牌过期时，先淘汰缓存的令牌；成功后返回
+	 * {@link RetryableException}，由重试器决定是否重放请求。未淘汰到令牌时，返回
+	 * 不可重试的错误。对于其他 4xx/5xx 状态码，返回带有
 	 * 描述信息的 {@link FeignAuthTokenException}。
 	 * @param methodKey Feign 方法键（用于构造 cause 异常）
 	 * @param response Feign 响应
@@ -210,8 +210,7 @@ final class FeignAuthStatusHandler {
 			}
 			return new FeignAuthTokenException(message, FeignException.errorStatus(methodKey, response));
 		}
-		String message = failureMessage(resolved.getServiceName(), detectedStatus,
-				"OAuth2 token cache evicted, retrying request");
+		String message = failureMessage(resolved.getServiceName(), detectedStatus, "OAuth2 token cache evicted");
 		if (logger.isWarnEnabled()) {
 			logger.warn(message);
 		}

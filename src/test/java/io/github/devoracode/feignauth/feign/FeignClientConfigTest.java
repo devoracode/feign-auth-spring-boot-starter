@@ -186,7 +186,7 @@ class FeignClientConfigTest {
 
 		try {
 			assertThat(context.getBeansOfType(Retryer.class).values()).hasSize(1);
-			assertThat(context.getBean(Retryer.class)).isInstanceOf(Retryer.Default.class);
+			assertThat(context.getBean(Retryer.class)).isInstanceOf(SafeMethodRetryer.class);
 		}
 		finally {
 			context.close();
