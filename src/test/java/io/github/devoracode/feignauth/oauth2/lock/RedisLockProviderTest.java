@@ -1,12 +1,14 @@
 package io.github.devoracode.feignauth.oauth2.lock;
 
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
+import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -15,7 +17,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RedisLockProviderTest {
@@ -36,6 +40,21 @@ class RedisLockProviderTest {
 				.thenReturn(true);
 
 		assertThat(this.provider.execute("svc:client", () -> "token")).isEqualTo("token");
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void configurationErrorIsPropagatedWithoutWrappingAndTheLockIsReleased() {
+		when(this.redisTemplate.opsForValue()).thenReturn(this.valueOperations);
+		when(this.valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class)))
+				.thenReturn(true);
+		FeignAuthConfigurationException original = new FeignAuthConfigurationException("missing token-url");
+
+		assertThatThrownBy(() -> this.provider.execute("svc:client", () -> {
+			throw original;
+		})).isSameAs(original);
+		verify(this.redisTemplate).execute(any(RedisScript.class),
+				eq(Collections.singletonList("feign-auth:lock:svc:client")), anyString());
 	}
 
 	@Test

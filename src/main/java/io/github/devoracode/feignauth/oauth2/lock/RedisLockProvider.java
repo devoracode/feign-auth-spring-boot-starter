@@ -1,6 +1,7 @@
 package io.github.devoracode.feignauth.oauth2.lock;
 
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
+import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -53,8 +54,8 @@ public class RedisLockProvider implements LockProvider {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new FeignAuthTokenException("Lock acquisition interrupted for key: " + key, e);
-        } catch (FeignAuthTokenException e) {
-            throw e;
+        } catch (FeignAuthConfigurationException | FeignAuthTokenException ex) {
+            throw ex;
         } catch (Exception e) {
             throw new FeignAuthTokenException("Error executing with lock for key: " + key, e);
         } finally {

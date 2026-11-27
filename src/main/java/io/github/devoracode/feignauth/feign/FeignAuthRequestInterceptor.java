@@ -200,11 +200,14 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         String token;
         try {
             token = this.tokenFetcher.getToken(resolved.getServiceName(), resolved.routePathOr(requestPath));
-        } catch (Exception ex) {
+        } catch (RuntimeException ex) {
             String errorMessage = "FeignAuth [oauth2] failed to obtain token for service='"
                 + resolved.getServiceName() + "', path=" + requestPath;
             if (logger.isErrorEnabled()) {
                 logger.error(errorMessage + ": " + ex.getMessage(), ex);
+            }
+            if (ex instanceof FeignAuthConfigurationException || ex instanceof FeignAuthTokenException) {
+                throw ex;
             }
             throw new FeignAuthTokenException(errorMessage, ex);
         }

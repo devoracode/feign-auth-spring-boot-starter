@@ -1,5 +1,6 @@
 package io.github.devoracode.feignauth.oauth2.lock;
 
+import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 
 import java.util.concurrent.Callable;
@@ -25,6 +26,8 @@ public class LocalLockProvider implements LockProvider {
         lock.lock();
         try {
             return callable.call();
+        } catch (FeignAuthConfigurationException | FeignAuthTokenException ex) {
+            throw ex;
         } catch (Exception e) {
             throw new FeignAuthTokenException("Error executing with lock for key: " + key, e);
         } finally {

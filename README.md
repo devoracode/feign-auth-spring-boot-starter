@@ -1597,6 +1597,8 @@ GET feign-auth:token:<服务名>:<clientId>
 
 ### 13.2 报错索引
 
+Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationException` 和 `FeignAuthTokenException` 原样抛出。前者应修正配置；后者可根据具体原因决定是否降级。未归类的底层异常只包装一次，`cause` 直接指向原异常。
+
 | 消息 | 原因 | 处理 |
 |---|---|---|
 | `FeignAuth: no service config matched for baseUrl=..., path=...` | 有效请求地址或路径不在任何服务范围内；或范围内无前缀/兜底命中 | 核对协议、主机、端口、基础路径和前缀/兜底配置 |
@@ -1605,7 +1607,7 @@ GET feign-auth:token:<服务名>:<clientId>
 | `... (auth config is missing, expected auth.type 'oauth2' or 'api-key')` | 服务下缺 `auth` | 补 `auth` 块 |
 | `FeignAuth: service '<name>' has no auth config` | 同上（拦截器侧防御） | 同上 |
 | `FeignAuth: service '<name>' returned <状态码>, <说明>` | 远端返回 4xx/5xx，**且不是**被判定为令牌过期 | 按状态码定位：401 凭证无权、403 被拒、404 路径不存在、429 限流、5xx 远端不可用。cause 为 `FeignException`，保留原 HTTP 状态码和最多 64 KiB 的正文前缀 |
-| `FeignAuth [oauth2] failed to obtain token for service='...', path=...` | 取号链路失败，cause 里有真实原因 | 看 cause 的 `Token request failed: ...` |
+| `FeignAuth [oauth2] failed to obtain token for service='...', path=...` | 取号失败日志；也是拦截器包装未归类异常时的消息 | 先看异常类型与消息，有 `cause` 时查看原始异常 |
 | `token-url is required for OAuth2 service baseUrl=...` | 没配 `token-url` | 补配置 |
 | `OAuth2 client id and secret are required for service baseUrl=...` | `clients[].id` / `secret` 有空值 | 补全凭证 |
 | `No OAuth2 clients configured for service: <name>` | 没配 `clients` | 至少配一个 |
