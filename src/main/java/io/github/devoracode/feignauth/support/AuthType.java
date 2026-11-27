@@ -1,5 +1,6 @@
 package io.github.devoracode.feignauth.support;
 
+import lombok.Getter;
 import org.apache.commons.lang3.StringUtils;
 
 /**
@@ -20,14 +21,11 @@ public enum AuthType {
 	 */
 	API_KEY("api-key");
 
+	@Getter
 	private final String value;
 
 	AuthType(String value) {
 		this.value = value;
-	}
-
-	public String getValue() {
-		return this.value;
 	}
 
 	/**

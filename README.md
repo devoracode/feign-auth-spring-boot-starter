@@ -150,6 +150,7 @@ Feign 业务请求
 | Spring Boot | 2.2.x ~ 2.7.x | 依赖管理基线 2.2.5；自动配置同时注册 `spring.factories`（≤2.6）与 `AutoConfiguration.imports`（2.7+） |
 | OpenFeign | 使用方自行引入 | 建议通过对应的 Spring Cloud BOM 引入 `spring-cloud-starter-openfeign`。starter 对 `feign-core` 是 `optional`，**不传递** |
 | Apache HttpClient 4.x | starter 传递引入 | 仅用于 OAuth2 取号，不需要你声明 |
+| SLF4J | starter 传递引入 API | 日志由应用配置的 SLF4J 实现输出，starter 不额外引入日志实现 |
 | Spring Data Redis | 仅 `provider: redis` 时需要 | 对 `spring-boot-starter-data-redis` 是 `optional`，**不传递** |
 
 只用默认的 `cache.provider: local` 时，classpath 上不需要任何 Redis 依赖。

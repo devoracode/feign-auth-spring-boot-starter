@@ -1,5 +1,6 @@
 package io.github.devoracode.feignauth.support;
 
+import lombok.Getter;
 import org.apache.commons.lang3.StringUtils;
 
 import java.net.URI;
@@ -233,9 +234,13 @@ public final class PathUtils {
 	/**
 	 * {@link #parseBaseUrl(String)} 的结果：同一个 URL 一次解析得到的两个派生值。
 	 *
+	 * <p>{@code getAuthority()} 返回 {@code scheme://host:port}；无法得到 authority（如相对 URL 或缺少 scheme）时返回 {@code null}。
+	 * {@code getBasePath()} 返回归一化后的路径段；无路径时返回空串，不为 {@code null}。</p>
+	 *
 	 * @author Wenjie Liu
 	 * @since 2.0.0
 	 */
+	@Getter
 	public static final class BaseUrlParts {
 
 		/** 无 authority、无路径段：对应空白或无法解析的 URL。 */
@@ -248,20 +253,6 @@ public final class PathUtils {
 		private BaseUrlParts(String authority, String basePath) {
 			this.authority = authority;
 			this.basePath = basePath;
-		}
-
-		/**
-		 * @return {@code scheme://host:port}；无法得到 authority（相对 URL、scheme 缺失）时返回 {@code null}
-		 */
-		public String getAuthority() {
-			return this.authority;
-		}
-
-		/**
-		 * @return 归一化后的路径段；无路径时返回空串，不为 {@code null}
-		 */
-		public String getBasePath() {
-			return this.basePath;
 		}
 
 	}

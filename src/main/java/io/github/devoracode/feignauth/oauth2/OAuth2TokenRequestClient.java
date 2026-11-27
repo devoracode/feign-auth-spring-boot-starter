@@ -6,9 +6,8 @@ import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.TokenResponseBodyReader.ResponseBody;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.logging.Log;
-import org.apache.commons.logging.LogFactory;
 import org.apache.http.HttpEntity;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
@@ -38,9 +37,8 @@ import java.util.concurrent.TimeUnit;
  * @author Wenjie Liu
  * @since 1.0.0
  */
+@Slf4j
 public class OAuth2TokenRequestClient implements AutoCloseable {
-
-	private static final Log logger = LogFactory.getLog(OAuth2TokenRequestClient.class);
 
 	private static final String CLIENT_AUTHENTICATION_BASIC = "basic";
 
@@ -183,8 +181,8 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 	private static void applyClientSecretBasic(HttpHeaders headers, String serviceName,
 			FeignAuthProperties.Client client) {
 		if (headers.containsKey(HttpHeaders.AUTHORIZATION)) {
-			if (logger.isDebugEnabled()) {
-				logger.debug("FeignAuth: Authorization header already configured for the token request,"
+			if (log.isDebugEnabled()) {
+				log.debug("FeignAuth: Authorization header already configured for the token request,"
 						+ " client credentials are sent neither as parameters nor as Basic auth");
 			}
 			return;
@@ -251,7 +249,7 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 			response.close();
 		}
 		catch (IOException ex) {
-			logger.warn("Failed to close token response: " + ex.getMessage(), ex);
+			log.warn("Failed to close token response: " + ex.getMessage(), ex);
 		}
 	}
 

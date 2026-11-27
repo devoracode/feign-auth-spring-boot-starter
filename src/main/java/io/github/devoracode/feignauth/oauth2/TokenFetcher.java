@@ -5,9 +5,8 @@ import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.oauth2.lock.LockProvider;
 import io.github.devoracode.feignauth.oauth2.store.TokenStore;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.logging.Log;
-import org.apache.commons.logging.LogFactory;
 import org.springframework.util.Assert;
 
 import java.util.Map;
@@ -21,9 +20,8 @@ import java.util.concurrent.TimeUnit;
  * @author Wenjie Liu
  * @since 1.0.0
  */
+@Slf4j
 public class TokenFetcher {
-
-	private static final Log logger = LogFactory.getLog(TokenFetcher.class);
 
 	// 持续 401 场景下，每次都清缓存重试会形成 401->刷新->401 风暴并轰击 IdP，
 	// 故对同一缓存键的淘汰做硬编码冷却
@@ -95,8 +93,8 @@ public class TokenFetcher {
 		long now = System.currentTimeMillis();
 		Long lastEviction = this.lastEvictionMillis.get(cacheKey);
 		if (lastEviction != null && now - lastEviction < EVICT_COOLDOWN_MILLIS) {
-			if (logger.isWarnEnabled()) {
-				logger.warn("FeignAuth [oauth2] token eviction suppressed within cooldown for service='"
+			if (log.isWarnEnabled()) {
+				log.warn("FeignAuth [oauth2] token eviction suppressed within cooldown for service='"
 						+ serviceName + "', clientId='" + client.getId() + "'");
 			}
 			return false;
@@ -106,8 +104,8 @@ public class TokenFetcher {
 		// 都不该写入时间戳，否则会把随后确实能驱逐成功的尝试一并锁死 30 秒
 		if (removed) {
 			this.lastEvictionMillis.put(cacheKey, now);
-			if (logger.isInfoEnabled()) {
-				logger.info("FeignAuth [oauth2] token evicted for service='" + serviceName + "', clientId='"
+			if (log.isInfoEnabled()) {
+				log.info("FeignAuth [oauth2] token evicted for service='" + serviceName + "', clientId='"
 						+ client.getId() + "'");
 			}
 		}
@@ -177,8 +175,8 @@ public class TokenFetcher {
 					}
 					OAuth2AccessToken refreshed = tokenRequestClient.requestToken(serviceName, service, client);
 					tokenStore.put(cacheKey, refreshed);
-					if (logger.isInfoEnabled()) {
-						logger.info("FeignAuth [oauth2] fetching new token for service='" + serviceName + "', clientId='" + client.getId() + "'");
+					if (log.isInfoEnabled()) {
+						log.info("FeignAuth [oauth2] fetching new token for service='" + serviceName + "', clientId='" + client.getId() + "'");
 					}
 					return refreshed.getAccessToken();
 				});

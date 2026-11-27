@@ -1,5 +1,7 @@
 package io.github.devoracode.feignauth.oauth2;
 
+import lombok.AccessLevel;
+import lombok.Getter;
 import org.apache.http.HttpEntity;
 import org.apache.http.entity.ContentType;
 
@@ -50,6 +52,7 @@ final class TokenResponseBodyReader {
 		return new ResponseBody(new String(buffer.toByteArray(), charset), truncated);
 	}
 
+	@Getter(AccessLevel.PACKAGE)
 	static final class ResponseBody {
 
 		private final String text;
@@ -59,14 +62,6 @@ final class TokenResponseBodyReader {
 		ResponseBody(String text, boolean truncated) {
 			this.text = text;
 			this.truncated = truncated;
-		}
-
-		String getText() {
-			return this.text;
-		}
-
-		boolean isTruncated() {
-			return this.truncated;
 		}
 
 	}

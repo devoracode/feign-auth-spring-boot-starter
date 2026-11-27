@@ -9,9 +9,8 @@ import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import io.github.devoracode.feignauth.support.AuthType;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.logging.Log;
-import org.apache.commons.logging.LogFactory;
 import org.springframework.core.Ordered;
 import org.springframework.util.Assert;
 
@@ -30,9 +29,8 @@ import java.util.stream.Collectors;
  * @author Wenjie Liu
  * @since 1.0.0
  */
+@Slf4j
 public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered {
-
-    private static final Log logger = LogFactory.getLog(FeignAuthRequestInterceptor.class);
 
     private final ServiceMatcher serviceMatcher;
 
@@ -91,11 +89,11 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
                         + "; set feign-auth.fail-on-no-match=false to send unmatched requests without auth headers");
             }
             if (this.noMatchWarnings.shouldWarn(baseUrl)) {
-                logger.warn("FeignAuth: no service config matched for baseUrl=" + baseUrl + ", path=" + requestPath
+                log.warn("FeignAuth: no service config matched for baseUrl=" + baseUrl + ", path=" + requestPath
                     + " — request will be sent without auth header; this warning is logged once per baseUrl,"
                     + " later occurrences are logged at debug level");
-            } else if (logger.isDebugEnabled()) {
-                logger.debug("FeignAuth: no service config matched for baseUrl=" + baseUrl + ", path=" + requestPath
+            } else if (log.isDebugEnabled()) {
+                log.debug("FeignAuth: no service config matched for baseUrl=" + baseUrl + ", path=" + requestPath
                     + " — request will be sent without auth header");
             }
             return;
@@ -187,8 +185,8 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         String headerName = auth.resolveHeaderName();
         String headerValue = prefix(auth) + auth.getValue();
         setHeader(template, headerName, headerValue);
-        if (logger.isDebugEnabled()) {
-            logger.debug("FeignAuth [api-key] service='" + resolved.getServiceName() + "' header='" + headerName
+        if (log.isDebugEnabled()) {
+            log.debug("FeignAuth [api-key] service='" + resolved.getServiceName() + "' header='" + headerName
                 + "' path=" + requestPath);
         }
         return headerName;
@@ -203,8 +201,8 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         } catch (RuntimeException ex) {
             String errorMessage = "FeignAuth [oauth2] failed to obtain token for service='"
                 + resolved.getServiceName() + "', path=" + requestPath;
-            if (logger.isErrorEnabled()) {
-                logger.error(errorMessage + ": " + ex.getMessage(), ex);
+            if (log.isErrorEnabled()) {
+                log.error(errorMessage + ": " + ex.getMessage(), ex);
             }
             if (ex instanceof FeignAuthConfigurationException || ex instanceof FeignAuthTokenException) {
                 throw ex;
@@ -214,8 +212,8 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         String headerName = auth.resolveHeaderName();
         String headerValue = prefix(auth) + token;
         setHeader(template, headerName, headerValue);
-        if (logger.isDebugEnabled()) {
-            logger.debug("FeignAuth [oauth2] service='" + resolved.getServiceName() + "' header='" + headerName
+        if (log.isDebugEnabled()) {
+            log.debug("FeignAuth [oauth2] service='" + resolved.getServiceName() + "' header='" + headerName
                 + "' path=" + requestPath);
         }
         return headerName;

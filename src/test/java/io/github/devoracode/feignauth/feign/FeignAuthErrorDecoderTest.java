@@ -12,6 +12,8 @@ import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.*;
 import io.github.devoracode.feignauth.oauth2.lock.LocalLockProvider;
 import io.github.devoracode.feignauth.oauth2.store.LocalTokenStore;
+import lombok.AccessLevel;
+import lombok.Getter;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -233,6 +235,7 @@ class FeignAuthErrorDecoderTest {
 
 	private static final class CountingTokenRequestClient extends OAuth2TokenRequestClient {
 
+		@Getter(AccessLevel.PRIVATE)
 		private int requestCount;
 
 		private CountingTokenRequestClient() {
@@ -248,10 +251,6 @@ class FeignAuthErrorDecoderTest {
 			accessToken.setAccessToken("token-" + this.requestCount);
 			accessToken.setExpireAt(System.currentTimeMillis() + 60_000L);
 			return accessToken;
-		}
-
-		private int getRequestCount() {
-			return this.requestCount;
 		}
 
 	}

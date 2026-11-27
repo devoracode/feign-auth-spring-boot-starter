@@ -2,8 +2,7 @@ package io.github.devoracode.feignauth.oauth2.store;
 
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
-import org.apache.commons.logging.Log;
-import org.apache.commons.logging.LogFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.serializer.SerializationException;
@@ -18,9 +17,8 @@ import java.util.concurrent.TimeUnit;
  * 只依赖容器中的 {@link RedisConnectionFactory}，不要求使用方提供特定泛型/序列化器的
  * RedisTemplate Bean，避免泛型不兼容导致的启动失败与外部序列化器破坏读写。
  */
+@Slf4j
 public class RedisTokenStore implements TokenStore {
-
-    private static final Log logger = LogFactory.getLog(RedisTokenStore.class);
 
     private static final String TOKEN_SUFFIX = "token:";
 
@@ -64,7 +62,7 @@ public class RedisTokenStore implements TokenStore {
         }
         catch (SerializationException ex) {
             // 坏值（非法 JSON/旧格式）会让每次请求都静默重新拉取令牌，删除后由 put 以正确类型覆盖
-            logger.warn("FeignAuth [redis-store] cannot deserialize key '" + fullKey + "': " + ex.getMessage()
+            log.warn("FeignAuth [redis-store] cannot deserialize key '" + fullKey + "': " + ex.getMessage()
                     + ", removing it");
             redisTemplate.delete(fullKey);
             return null;
@@ -77,7 +75,7 @@ public class RedisTokenStore implements TokenStore {
         }
         // 外部写入的异常值（例如序列化器不匹配）会导致每次请求都静默重新拉取
         // 令牌；此处删除一次，使下一次 put 以正确类型覆盖。
-        logger.warn("FeignAuth [redis-store] unexpected value type " + value.getClass().getName()
+        log.warn("FeignAuth [redis-store] unexpected value type " + value.getClass().getName()
                 + " for key '" + fullKey + "', removing it");
         redisTemplate.delete(fullKey);
         return null;

@@ -11,10 +11,11 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import io.github.devoracode.feignauth.support.AuthType;
-import org.apache.commons.logging.Log;
-import org.apache.commons.logging.LogFactory;
-import org.springframework.util.Assert;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.util.Assert;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -29,11 +30,10 @@ import java.util.Date;
  * @author Wenjie Liu
  * @since 1.0.0
  */
+@Slf4j
 final class FeignAuthStatusHandler {
 
 	static final int MAX_ERROR_BODY_BYTES = 64 * 1024;
-
-	private static final Log logger = LogFactory.getLog(FeignAuthStatusHandler.class);
 
 	private final ServiceMatcher serviceMatcher;
 
@@ -120,8 +120,8 @@ final class FeignAuthStatusHandler {
 			complete = in.read() == -1;
 		}
 		catch (IOException ex) {
-			if (logger.isWarnEnabled()) {
-				logger.warn("Failed to read response body", ex);
+			if (log.isWarnEnabled()) {
+				log.warn("Failed to read response body", ex);
 			}
 		}
 		return new BodyPreview(buffer.toByteArray(), complete);
@@ -161,14 +161,14 @@ final class FeignAuthStatusHandler {
 			String body = new String(bodyBytes, StandardCharsets.UTF_8);
 			Integer responseStatus = parseJsonField(body, responseStatusField);
 			if (responseStatus != null && auth.isExpiredTokenStatus(responseStatus)) {
-				if (logger.isDebugEnabled()) {
-					logger.debug("FeignAuth: detected expired token status " + responseStatus + " in response body");
+				if (log.isDebugEnabled()) {
+					log.debug("FeignAuth: detected expired token status " + responseStatus + " in response body");
 				}
 				return responseStatus;
 			}
 		} catch (Exception e) {
-			if (logger.isDebugEnabled()) {
-				logger.debug("Failed to parse response body for expired token check", e);
+			if (log.isDebugEnabled()) {
+				log.debug("Failed to parse response body for expired token check", e);
 			}
 		}
 
@@ -200,8 +200,8 @@ final class FeignAuthStatusHandler {
 				}
 			}
 		} catch (Exception e) {
-			if (logger.isDebugEnabled()) {
-				logger.debug("Failed to parse JSON field: " + fieldPath, e);
+			if (log.isDebugEnabled()) {
+				log.debug("Failed to parse JSON field: " + fieldPath, e);
 			}
 		}
 
@@ -217,15 +217,15 @@ final class FeignAuthStatusHandler {
 			// 冷却期内不再清缓存重试：持续 401 说明新令牌同样被拒，重试只会放大请求量
 			String message = failureMessage(resolved.getServiceName(), detectedStatus,
 					"OAuth2 token eviction skipped (cooldown or cache empty), request not retried");
-			if (logger.isWarnEnabled()) {
-				logger.warn(message);
+			if (log.isWarnEnabled()) {
+				log.warn(message);
 			}
 			return new FeignAuthTokenException(message,
 					FeignException.errorStatus(methodKey, boundedResponse(response, bodyPreview)));
 		}
 		String message = failureMessage(resolved.getServiceName(), detectedStatus, "OAuth2 token cache evicted");
-		if (logger.isWarnEnabled()) {
-			logger.warn(message);
+		if (log.isWarnEnabled()) {
+			log.warn(message);
 		}
 		Date retryAfter = new Date(System.currentTimeMillis() + 1000L);
 		return new RetryableException(detectedStatus, message, response.request().httpMethod(), retryAfter,
@@ -290,6 +290,7 @@ final class FeignAuthStatusHandler {
 
 	}
 
+	@Getter(AccessLevel.PACKAGE)
 	static final class ResolvedRequest {
 
 		private final String baseUrl;
@@ -299,14 +300,6 @@ final class FeignAuthStatusHandler {
 		private ResolvedRequest(String baseUrl, String requestPath) {
 			this.baseUrl = baseUrl;
 			this.requestPath = requestPath;
-		}
-
-		String getBaseUrl() {
-			return this.baseUrl;
-		}
-
-		String getRequestPath() {
-			return this.requestPath;
 		}
 
 		static ResolvedRequest from(Request request, WarnThrottle warnings) {
@@ -322,11 +315,11 @@ final class FeignAuthStatusHandler {
 				// 变成解析异常：返回 null 走「未匹配服务」分支，仍会抛出 FeignAuthTokenException，
 				// 只是不做令牌驱逐与重放
 				if (warnings.shouldWarn(request.url())) {
-					logger.warn("FeignAuth: cannot parse request url '" + request.url()
+					log.warn("FeignAuth: cannot parse request url '" + request.url()
 							+ "' for expired-token check: " + ex.getMessage()
 							+ "; this warning is logged once per url, later occurrences are logged at debug level");
-				} else if (logger.isDebugEnabled()) {
-					logger.debug("FeignAuth: cannot parse request url '" + request.url()
+				} else if (log.isDebugEnabled()) {
+					log.debug("FeignAuth: cannot parse request url '" + request.url()
 							+ "' for expired-token check: " + ex.getMessage());
 				}
 				return null;

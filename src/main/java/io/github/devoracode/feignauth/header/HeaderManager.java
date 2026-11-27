@@ -2,9 +2,8 @@ package io.github.devoracode.feignauth.header;
 
 import feign.RequestTemplate;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.logging.Log;
-import org.apache.commons.logging.LogFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.util.Assert;
 
@@ -34,9 +33,8 @@ import java.util.Map;
  * @author Wenjie Liu
  * @since 1.14.0
  */
+@Slf4j
 public class HeaderManager {
-
-	private static final Log logger = LogFactory.getLog(HeaderManager.class);
 
 	private final List<HeaderCustomizer> customizers;
 
@@ -152,8 +150,8 @@ public class HeaderManager {
 			}
 		}
 		catch (Exception ex) {
-			if (logger.isErrorEnabled()) {
-				logger.error("FeignAuth: HeaderCustomizer " + customizer.getClass().getSimpleName()
+			if (log.isErrorEnabled()) {
+				log.error("FeignAuth: HeaderCustomizer " + customizer.getClass().getSimpleName()
 						+ " failed for service='" + serviceName + "': " + ex.getMessage(), ex);
 			}
 			throw ex;

@@ -1,7 +1,6 @@
 package io.github.devoracode.feignauth.oauth2;
 
-import org.apache.commons.logging.Log;
-import org.apache.commons.logging.LogFactory;
+import lombok.extern.slf4j.Slf4j;
 
 import java.net.URI;
 import java.util.Locale;
@@ -18,16 +17,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * @author Wenjie Liu
  * @since 2.0.0
  */
+@Slf4j
 final class TokenEndpointWarnings {
-
-	private static final Log logger = LogFactory.getLog(TokenEndpointWarnings.class);
 
 	private final Set<String> warnedOnce = ConcurrentHashMap.newKeySet();
 
 	// 显式选择 parameters + GET 时 secret 会重新出现在 URL 中：提示一次，便于定位泄露来源
 	void warnCredentialsInQuery(String serviceName) {
 		if (this.warnedOnce.add("credentials-in-query:" + serviceName)) {
-			logger.warn("FeignAuth: client-authentication=parameters with method=get puts client_id/client_secret"
+			log.warn("FeignAuth: client-authentication=parameters with method=get puts client_id/client_secret"
 					+ " into the query string for service '" + serviceName + "'; they are visible to proxies,"
 					+ " gateways and access logs — the default basic mode keeps them in the Authorization header");
 		}
@@ -43,7 +41,7 @@ final class TokenEndpointWarnings {
 		}
 		if (this.warnedOnce.add("insecure-token-url:" + serviceName + ":"
 				+ scheme.toLowerCase(Locale.ROOT) + "://" + uri.getAuthority())) {
-			logger.warn("FeignAuth: token-url '" + uri + "' of service '" + serviceName
+			log.warn("FeignAuth: token-url '" + uri + "' of service '" + serviceName
 					+ "' is not https; client credentials and access tokens"
 					+ " can be read or modified in transit");
 		}

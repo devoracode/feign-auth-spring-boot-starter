@@ -2,6 +2,8 @@ package io.github.devoracode.feignauth.oauth2.store;
 
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
+import lombok.Getter;
+import lombok.Setter;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.RedisTemplate;
@@ -205,6 +207,8 @@ class RedisTokenStoreTest {
 	}
 
 	/** 仅用于证明「实例化哪个类由 Redis 里的字符串决定」 */
+	@Getter
+	@Setter
 	public static class ProbeBean {
 
 		static final AtomicBoolean INSTANTIATED = new AtomicBoolean();
@@ -213,14 +217,6 @@ class RedisTokenStoreTest {
 
 		public ProbeBean() {
 			INSTANTIATED.set(true);
-		}
-
-		public boolean isFlagged() {
-			return this.flagged;
-		}
-
-		public void setFlagged(boolean flagged) {
-			this.flagged = flagged;
 		}
 
 	}
