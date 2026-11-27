@@ -2,16 +2,20 @@ package io.github.devoracode.feignauth.feign;
 
 import ch.qos.logback.classic.Level;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import feign.Feign;
 import feign.FeignException;
 import feign.Request;
+import feign.RequestLine;
 import feign.RequestTemplate;
 import feign.Response;
 import feign.RetryableException;
+import feign.Retryer;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -21,7 +25,9 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import static io.github.devoracode.feignauth.feign.FeignAuthStatusHandler.MAX_ERROR_BODY_BYTES;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -36,6 +42,10 @@ import static org.mockito.Mockito.when;
 class FeignAuthStatusMessageTest {
 
 	private static final String BASE_URL = "https://api.service-b.com";
+
+	private static final String MEASURE_PATH = "/api/measure/read/1";
+
+	private static final String EXPIRED_BODY = "{\"code\":421}";
 
 	@Test
 	void everyDocumentedStatusCodeHasItsOwnAdviceForMatchedService() {
@@ -77,7 +87,7 @@ class FeignAuthStatusMessageTest {
 
 		// 异常类型同样是契约：不能退化成 FeignException，cause 必须保留原始错误状态
 		assertThat(exception).isInstanceOf(FeignAuthTokenException.class);
-		assertThat(exception.getCause()).isInstanceOf(FeignException.class);
+		assertThat(feignCause(exception, 403).contentUTF8()).isEmpty();
 	}
 
 	@Test
@@ -90,12 +100,27 @@ class FeignAuthStatusMessageTest {
 	}
 
 	@Test
-	void statusBelow400IsNotTurnedIntoAnError() {
-		FeignAuthStatusHandler handler = handlerWith("orders", apiKeyService("orders", BASE_URL, "/api/orders"));
+	void defaultDecoderUsesTheSamePreviewAndFeignClosesTheOriginalBody() {
+		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
+		service.getAuth().setResponseStatusField("code");
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		CountingBody body = paddedBody(EXPIRED_BODY, MAX_ERROR_BODY_BYTES * 2);
+		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(matcher("measure", service), tokenFetcher,
+				new ObjectMapper());
+		MeasureClient client = Feign.builder().retryer(Retryer.NEVER_RETRY).errorDecoder(decoder)
+				.client((request, options) -> Response.builder().status(302).request(request)
+						.headers(Collections.singletonMap("Retry-After", Collections.singletonList("1")))
+						.body(body, null).build())
+				.target(MeasureClient.class, BASE_URL);
 
-		// 低于 400 交给 Feign 的默认 ErrorDecoder，本类不得产出异常
-		assertThat(handler.handle("OrderClient#get", response(399, BASE_URL + "/api/orders/1"))).isNull();
-		assertThat(handler.handle("OrderClient#get", response(200, BASE_URL + "/api/orders/1"))).isNull();
+		Throwable exception = catchThrowable(client::read);
+
+		assertThat(exception).isInstanceOf(RetryableException.class);
+		assertThat(((RetryableException) exception).retryAfter()).isNotNull();
+		assertThat(feignCause(exception, 302).contentUTF8()).startsWith(EXPIRED_BODY).hasSize(MAX_ERROR_BODY_BYTES);
+		assertThat(body.bytesRead()).isEqualTo(MAX_ERROR_BODY_BYTES + 1);
+		assertThat(body.closed).isTrue();
+		verifyNoInteractions(tokenFetcher);
 	}
 
 	@Test
@@ -113,26 +138,31 @@ class FeignAuthStatusMessageTest {
 	void evictedTokenMessageDoesNotPromiseAReplay() {
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
 		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(true);
+		CountingBody body = paddedBody("unauthorized", MAX_ERROR_BODY_BYTES * 2);
 
 		Exception exception = handler("measure", oauth2Service("measure", BASE_URL, "/api/measure"), tokenFetcher)
-				.handle("MeasureClient#get", response(401, BASE_URL + "/api/measure/read/1"));
+				.handle("MeasureClient#get", response(401, BASE_URL + MEASURE_PATH, body));
 
 		assertThat(exception).isInstanceOf(RetryableException.class);
 		assertThat(messageOf(exception)).isEqualTo("FeignAuth: service 'measure' returned 401, OAuth2 token cache evicted");
+		assertThat(body.bytesRead()).isZero();
 	}
 
 	@Test
 	void suppressedEvictionMessageAnnouncesNoRetry() {
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
 		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(false);
+		CountingBody body = paddedBody("locked", MAX_ERROR_BODY_BYTES * 2);
 
 		Exception exception = handler("measure", oauth2Service("measure", BASE_URL, "/api/measure"), tokenFetcher)
-				.handle("MeasureClient#get", response(423, BASE_URL + "/api/measure/read/1"));
+				.handle("MeasureClient#get", response(423, BASE_URL + MEASURE_PATH, body));
 
 		assertThat(exception).isInstanceOf(FeignAuthTokenException.class);
 		assertThat(exception instanceof RetryableException).isFalse();
 		assertThat(messageOf(exception)).isEqualTo("FeignAuth: service 'measure' returned 423,"
 				+ " OAuth2 token eviction skipped (cooldown or cache empty), request not retried");
+		assertThat(feignCause(exception, 423).contentUTF8()).startsWith("locked").hasSize(MAX_ERROR_BODY_BYTES);
+		assertThat(body.bytesRead()).isEqualTo(MAX_ERROR_BODY_BYTES + 1);
 	}
 
 	// ── 远程正文的读取 ──────────────────────────────────────────────────────
@@ -151,7 +181,7 @@ class FeignAuthStatusMessageTest {
 			Exception exception = handler("measure", service, tokenFetcher).handle("MeasureClient#get", response);
 
 			assertThat(exception).isInstanceOf(FeignAuthTokenException.class);
-			assertThat(((FeignException) exception.getCause()).contentUTF8()).isEqualTo("{\"code\":42");
+			assertThat(feignCause(exception, 500).contentUTF8()).isEqualTo("{\"code\":42");
 			assertThat(logs.contains(Level.WARN, "Failed to read response body")).isTrue();
 			// 截断的正文不足以判定令牌过期，不能据此清缓存重放
 			verifyNoInteractions(tokenFetcher);
@@ -173,22 +203,53 @@ class FeignAuthStatusMessageTest {
 		// 只有完整读完的正文才参与过期判定：读取既然失败了，这条响应就按普通远程错误处理
 		assertThat(exception).isInstanceOf(FeignAuthTokenException.class);
 		assertThat(exception instanceof RetryableException).isFalse();
-		assertThat(((FeignException) exception.getCause()).contentUTF8()).isEqualTo("{\"code\":421}");
+		assertThat(feignCause(exception, 500).contentUTF8()).isEqualTo(EXPIRED_BODY);
 		verifyNoInteractions(tokenFetcher);
 	}
 
 	@Test
-	void fullyReadBodyStillDrivesExpiredTokenDetection() {
+	void completeBodyAtTheExactLimitStillDrivesExpiredTokenDetection() {
 		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
 		service.getAuth().setResponseStatusField("code");
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
 		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(true);
-		Response response = response(200, BASE_URL + "/api/measure/read/1", bodyStream("{\"code\":421}", -1));
+		CountingBody body = paddedBody(EXPIRED_BODY, MAX_ERROR_BODY_BYTES);
+		Response response = response(500, BASE_URL + MEASURE_PATH, body);
 
 		Exception exception = handler("measure", service, tokenFetcher).handle("MeasureClient#get", response);
 
 		assertThat(exception).isInstanceOf(RetryableException.class);
-		verify(tokenFetcher).invalidateToken("measure", "/api/measure/read/1");
+		assertThat(body.bytesRead()).isEqualTo(MAX_ERROR_BODY_BYTES);
+		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH);
+	}
+
+	@Test
+	void oversizedBodyCannotEvictTokenEvenWhenItsPrefixContainsAnExpiredStatus() {
+		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
+		service.getAuth().setResponseStatusField("code");
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		CountingBody body = paddedBody(EXPIRED_BODY, MAX_ERROR_BODY_BYTES * 2);
+		Response response = response(500, BASE_URL + MEASURE_PATH).toBuilder().body(body, EXPIRED_BODY.length()).build();
+
+		Exception exception = handler("measure", service, tokenFetcher).handle("MeasureClient#get", response);
+
+		assertThat(exception).isInstanceOf(FeignAuthTokenException.class);
+		assertThat(feignCause(exception, 500).contentUTF8()).startsWith(EXPIRED_BODY).hasSize(MAX_ERROR_BODY_BYTES);
+		assertThat(body.bytesRead()).isEqualTo(MAX_ERROR_BODY_BYTES + 1);
+		verifyNoInteractions(tokenFetcher);
+	}
+
+	@Test
+	void oversizedBodyIsAlsoBoundedWithoutBusinessStatusChecking() {
+		FeignAuthProperties.Service service = apiKeyService("orders", BASE_URL, "/api/orders");
+		CountingBody body = paddedBody("unavailable", MAX_ERROR_BODY_BYTES * 2);
+		Response response = response(503, BASE_URL + "/api/orders/1", body);
+
+		Exception exception = handlerWith("orders", service).handle("OrderClient#get", response);
+
+		assertThat(exception).isInstanceOf(FeignAuthTokenException.class);
+		assertThat(feignCause(exception, 503).contentUTF8()).startsWith("unavailable").hasSize(MAX_ERROR_BODY_BYTES);
+		assertThat(body.bytesRead()).isEqualTo(MAX_ERROR_BODY_BYTES + 1);
 	}
 
 	// ── 装配与辅助 ────────────────────────────────────────────────────────
@@ -200,15 +261,26 @@ class FeignAuthStatusMessageTest {
 	// 异常文案里的服务名取自配置 map 的键，与 Service 对象本身无关
 	private static FeignAuthStatusHandler handler(String name, FeignAuthProperties.Service service,
 			TokenFetcher tokenFetcher) {
+		return new FeignAuthStatusHandler(matcher(name, service), tokenFetcher, new ObjectMapper());
+	}
+
+	private static ServiceMatcher matcher(String name, FeignAuthProperties.Service service) {
 		FeignAuthProperties properties = new FeignAuthProperties();
 		properties.setServices(new LinkedHashMap<String, FeignAuthProperties.Service>());
 		properties.getServices().put(name, service);
-		return new FeignAuthStatusHandler(new ServiceMatcher(properties), tokenFetcher, new ObjectMapper());
+		return new ServiceMatcher(properties);
 	}
 
 	private static String messageOf(Exception exception) {
 		assertThat(exception).isNotNull();
 		return exception.getMessage();
+	}
+
+	private static FeignException feignCause(Throwable exception, int status) {
+		assertThat(exception.getCause()).isInstanceOf(FeignException.class);
+		FeignException cause = (FeignException) exception.getCause();
+		assertThat(cause.status()).isEqualTo(status);
+		return cause;
 	}
 
 	private static FeignAuthProperties.Service apiKeyService(String name, String baseUrl, String prefix) {
@@ -252,16 +324,13 @@ class FeignAuthStatusMessageTest {
 	}
 
 	private static Response response(int status, String url, InputStream body) {
-		Request request = Request.create(Request.HttpMethod.GET, url,
-				Collections.<String, Collection<String>>emptyMap(),
-				null, StandardCharsets.UTF_8, new RequestTemplate());
-		return Response.builder()
-				.status(status)
-				.reason("test")
-				.request(request)
-				.headers(Collections.<String, Collection<String>>emptyMap())
-				.body(body, null)
-				.build();
+		return response(status, url).toBuilder().body(body, null).build();
+	}
+
+	private static CountingBody paddedBody(String prefix, int length) {
+		byte[] body = Arrays.copyOf(prefix.getBytes(StandardCharsets.UTF_8), length);
+		Arrays.fill(body, prefix.length(), length, (byte) ' ');
+		return new CountingBody(body);
 	}
 
 	// failAt 为负数表示正常读完；否则交付 failAt 个字节后即抛 IOException，模拟连接中途断开
@@ -283,6 +352,32 @@ class FeignAuthStatusMessageTest {
 			}
 
 		};
+	}
+
+	interface MeasureClient {
+
+		@RequestLine("GET " + MEASURE_PATH)
+		String read();
+
+	}
+
+	private static final class CountingBody extends ByteArrayInputStream {
+
+		private boolean closed;
+
+		private CountingBody(byte[] bytes) {
+			super(bytes);
+		}
+
+		private int bytesRead() {
+			return this.pos;
+		}
+
+		@Override
+		public void close() {
+			this.closed = true;
+		}
+
 	}
 
 }

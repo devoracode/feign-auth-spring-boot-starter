@@ -91,7 +91,7 @@
     {
       "name": "feign-auth.services.*.auth.response-status-field",
       "type": "java.lang.String",
-      "description": "JSON field path in response body to check for expired token status. Supports dot-separated paths like 'data.code'. Only evaluated for non-2xx responses whose HTTP status is not already in expired-token-statuses, and only for oauth2 services. When not set, only HTTP status codes are used for expired token detection."
+      "description": "JSON field path in response body to check for expired token status. Supports dot-separated paths like 'data.code'. Only evaluated for non-2xx responses whose HTTP status is not already in expired-token-statuses, and only for oauth2 services. The body must be complete and no larger than 64 KiB. When not set, only HTTP status codes are used for expired token detection."
     },
     {
       "name": "feign-auth.services.*.auth.token-field",

@@ -6,6 +6,7 @@ import feign.FeignException;
 import feign.Request;
 import feign.Response;
 import feign.RetryableException;
+import feign.codec.ErrorDecoder;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
@@ -30,6 +31,8 @@ import java.util.Date;
  */
 final class FeignAuthStatusHandler {
 
+	static final int MAX_ERROR_BODY_BYTES = 64 * 1024;
+
 	private static final Log logger = LogFactory.getLog(FeignAuthStatusHandler.class);
 
 	private final ServiceMatcher serviceMatcher;
@@ -37,6 +40,8 @@ final class FeignAuthStatusHandler {
 	private final TokenFetcher tokenFetcher;
 
 	private final ObjectMapper objectMapper;
+
+	private final ErrorDecoder defaultErrorDecoder = new ErrorDecoder.Default();
 
 	// URL 解析失败通常来自同一个客户端方法，每次重试都提醒一次毫无增量信息，同一 URL 只提醒一次
 	private final WarnThrottle urlParseWarnings = new WarnThrottle();
@@ -55,14 +60,14 @@ final class FeignAuthStatusHandler {
 	 * <p>检测到 OAuth2 令牌过期时，先淘汰缓存的令牌；成功后返回
 	 * {@link RetryableException}，由重试器决定是否重放请求。未淘汰到令牌时，返回
 	 * 不可重试的错误。对于其他 4xx/5xx 状态码，返回带有
-	 * 描述信息的 {@link FeignAuthTokenException}。
+	 * 描述信息的 {@link FeignAuthTokenException}；其余响应交由 Feign 的默认解码器。
 	 * @param methodKey Feign 方法键（用于构造 cause 异常）
 	 * @param response Feign 响应
-	 * @return 需要向上抛出的异常；状态码低于 400 时返回 {@code null}
+	 * @return 需要向上抛出的异常
 	 */
 	Exception handle(String methodKey, Response response) {
 		if (response == null || response.request() == null) {
-			return null;
+			return this.defaultErrorDecoder.decode(methodKey, response);
 		}
 
 		int status = response.status();
@@ -72,47 +77,54 @@ final class FeignAuthStatusHandler {
 		// 认证类型只解析一次：下面的判定原本会把 isOAuth2() 连调三次，每次都重扫一遍枚举
 		AuthType authType = authTypeOf(resolved);
 
-		// 检查是否需要读取响应体
-		byte[] bodyBytes = null;
-		if (needResponseBodyCheck(resolved, authType, status) && response.body() != null) {
-			ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-			boolean bodyFullyRead = false;
-			try {
-				InputStream in = response.body().asInputStream();
-				byte[] chunk = new byte[8192];
-				int read;
-				while ((read = in.read(chunk)) != -1) {
-					buffer.write(chunk, 0, read);
-				}
-				bodyFullyRead = true;
-			}
-			catch (IOException e) {
-				if (logger.isWarnEnabled()) {
-					logger.warn("Failed to read response body for expired token check", e);
-				}
-			}
-			// 流一旦被读就消费掉了，必须把读到的字节（异常时只有一半）回灌：
-			// 不回灌的话后续 FeignException.errorStatus 只会拿到所剩无几甚至为空的正文
-			byte[] readBytes = buffer.toByteArray();
-			response = response.toBuilder().body(readBytes).build();
-			// 令牌过期判定仍只用完整读到的正文：截断内容本就不该据此清缓存重放
-			if (bodyFullyRead) {
-				bodyBytes = readBytes;
-			}
-		}
+		BodyPreview bodyPreview = needResponseBodyCheck(resolved, authType, status) && response.body() != null
+				? readBody(response.body()) : null;
+		byte[] completeBody = (bodyPreview != null && bodyPreview.complete) ? bodyPreview.bytes : null;
 
 		// 检查 token 是否过期（HTTP 状态码或响应体状态）
-		Integer detectedStatus = detectExpiredTokenStatus(resolved, status, bodyBytes);
+		Integer detectedStatus = detectExpiredTokenStatus(resolved, status, completeBody);
 		if (detectedStatus != null && authType == AuthType.OAUTH2) {
-			return handleExpiredToken(methodKey, response, resolved, request, detectedStatus);
+			return handleExpiredToken(methodKey, response, resolved, request, detectedStatus, bodyPreview);
 		}
 
+		Response errorResponse = boundedResponse(response, bodyPreview);
 		if (status < 400) {
-			return null;
+			return this.defaultErrorDecoder.decode(methodKey, errorResponse);
 		}
 
 		String serviceName = (resolved != null) ? resolved.getServiceName() : "unknown";
-		return remoteFailure(methodKey, response, serviceName, status);
+		return remoteFailure(methodKey, errorResponse, serviceName, status);
+	}
+
+	private static Response boundedResponse(Response response, BodyPreview bodyPreview) {
+		if (response.body() == null) {
+			return response;
+		}
+		BodyPreview preview = (bodyPreview != null) ? bodyPreview : readBody(response.body());
+		return response.toBuilder().body(preview.bytes).build();
+	}
+
+	private static BodyPreview readBody(Response.Body body) {
+		ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+		boolean complete = false;
+		try {
+			InputStream in = body.asInputStream();
+			byte[] chunk = new byte[8192];
+			while (buffer.size() < MAX_ERROR_BODY_BYTES) {
+				int read = in.read(chunk, 0, Math.min(chunk.length, MAX_ERROR_BODY_BYTES - buffer.size()));
+				if (read <= 0) {
+					return new BodyPreview(buffer.toByteArray(), read == -1);
+				}
+				buffer.write(chunk, 0, read);
+			}
+			complete = in.read() == -1;
+		}
+		catch (IOException ex) {
+			if (logger.isWarnEnabled()) {
+				logger.warn("Failed to read response body", ex);
+			}
+		}
+		return new BodyPreview(buffer.toByteArray(), complete);
 	}
 
 	private boolean needResponseBodyCheck(ResolvedService resolved, AuthType authType, int status) {
@@ -197,7 +209,7 @@ final class FeignAuthStatusHandler {
 	}
 
 	private Exception handleExpiredToken(String methodKey, Response response, ResolvedService resolved,
-			ResolvedRequest request, Integer detectedStatus) {
+			ResolvedRequest request, Integer detectedStatus, BodyPreview bodyPreview) {
 
 		boolean evicted = this.tokenFetcher.invalidateToken(resolved.getServiceName(),
 				resolved.routePathOr(request.getRequestPath()));
@@ -208,7 +220,8 @@ final class FeignAuthStatusHandler {
 			if (logger.isWarnEnabled()) {
 				logger.warn(message);
 			}
-			return new FeignAuthTokenException(message, FeignException.errorStatus(methodKey, response));
+			return new FeignAuthTokenException(message,
+					FeignException.errorStatus(methodKey, boundedResponse(response, bodyPreview)));
 		}
 		String message = failureMessage(resolved.getServiceName(), detectedStatus, "OAuth2 token cache evicted");
 		if (logger.isWarnEnabled()) {
@@ -262,6 +275,19 @@ final class FeignAuthStatusHandler {
 	private static AuthType authTypeOf(ResolvedService resolved) {
 		FeignAuthProperties.Auth auth = authOf(resolved);
 		return (auth == null) ? null : AuthType.from(auth.getType());
+	}
+
+	private static final class BodyPreview {
+
+		private final byte[] bytes;
+
+		private final boolean complete;
+
+		private BodyPreview(byte[] bytes, boolean complete) {
+			this.bytes = bytes;
+			this.complete = complete;
+		}
+
 	}
 
 	static final class ResolvedRequest {

@@ -1151,8 +1151,11 @@ auth:
 - `response-status-field` 支持 `data.code` 这样的点分路径；只支持对象字段，不支持数组下标。
 - 值必须是数字或数字字符串，才能与 `expired-token-statuses` 比较。
 - 它只在**非 2xx** 响应上生效——`ErrorDecoder` 本来就不会处理 2xx。因此「返回 HTTP 200、却在响应体里报 token 过期」的接口无法通过它识别。
+- Starter 的 `ErrorDecoder` 最多保留错误响应正文的前 **64 KiB**，按实际读取的字节计，不依赖 `Content-Length`。正文超限或读取失败时，已读前缀只用于异常诊断，不据此驱逐令牌；HTTP 状态码命中仍按原规则处理。
 - `expired-token-statuses` 一旦配置就**完全替换**默认值，不会与 `[401, 421, 423]` 合并。留空（`[]`）时默认仍然生效。
 - 因为该列表同时用于匹配 HTTP 码与业务码，配置了 `response-status-field` 时允许填写业务状态码（如 `10001`、`-1`）；未配置时启动校验要求取值落在 100–599 之间，以拦截 `4010` 这类笔误。
+
+此上限只约束 Starter 的错误解码器。如果底层客户端或 Feign 的 `HEADERS` / `FULL` 日志先缓冲整段正文，解码器无法限制这部分内存开销；生产环境建议使用 `BASIC` 或 `NONE` 日志级别。
 
 ### 9.6 驱逐、冷却与重放
 
@@ -1601,7 +1604,7 @@ GET feign-auth:token:<服务名>:<clientId>
 | `... have invalid auth config: <name> (unsupported auth.type '...')` | `auth.type` 拼错或未配置 | 改为 `oauth2` / `api-key` |
 | `... (auth config is missing, expected auth.type 'oauth2' or 'api-key')` | 服务下缺 `auth` | 补 `auth` 块 |
 | `FeignAuth: service '<name>' has no auth config` | 同上（拦截器侧防御） | 同上 |
-| `FeignAuth: service '<name>' returned <状态码>, <说明>` | 远端返回 4xx/5xx，**且不是**被判定为令牌过期 | 按状态码定位：401 凭证无权、403 被拒、404 路径不存在、429 限流、5xx 远端不可用。cause 里是原始 `FeignException`，正文可从 cause 读出 |
+| `FeignAuth: service '<name>' returned <状态码>, <说明>` | 远端返回 4xx/5xx，**且不是**被判定为令牌过期 | 按状态码定位：401 凭证无权、403 被拒、404 路径不存在、429 限流、5xx 远端不可用。cause 为 `FeignException`，保留原 HTTP 状态码和最多 64 KiB 的正文前缀 |
 | `FeignAuth [oauth2] failed to obtain token for service='...', path=...` | 取号链路失败，cause 里有真实原因 | 看 cause 的 `Token request failed: ...` |
 | `token-url is required for OAuth2 service baseUrl=...` | 没配 `token-url` | 补配置 |
 | `OAuth2 client id and secret are required for service baseUrl=...` | `clients[].id` / `secret` 有空值 | 补全凭证 |
@@ -1798,6 +1801,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | 令牌 TTL 兜底 | `7200` 秒 | `OAuth2TokenResponseParser` |
 | 令牌 TTL 上限 | `86400` 秒（1 天） | `OAuth2TokenResponseParser` |
 | 取号响应体上限 | `65536` 字节（64 KiB） | `TokenResponseBodyReader` |
+| Feign 错误响应正文保留上限 | `65536` 字节（64 KiB） | `FeignAuthStatusHandler` |
 | 错误正文字段截断 | `512` 字符 | `OAuth2TokenResponseParser` |
 | 令牌驱逐冷却 | `30` 秒 | `TokenFetcher` |
 | `expires_in` 搜索深度 | `3` 层 | `OAuth2TokenResponseParser` |
