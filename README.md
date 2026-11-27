@@ -707,7 +707,7 @@ POST 取号的请求体编码由 `token-request-headers` 中的 `Content-Type` �
 
 - 读取上限 **64 KiB**（**常量**）：只按实际读到的字节累积，**不按 `Content-Length` 预分配**，因此超大错误页或被伪装的超长长度头都无法把堆占用推高到该值以上。
 - 2xx 却超过上限：抛 `FeignAuthTokenException: Token response exceeds 65536 bytes, cannot be a valid token response`。
-- 非 2xx 超过上限：截断后照常解析，异常信息里带正文头部片段。
+- 非 2xx 超过上限：仍保留 HTTP 状态码，不回显截断后的正文。
 - 字符集优先取响应 `Content-Type` 声明的 charset，未声明按 UTF-8。
 
 **非 2xx 响应**
@@ -715,20 +715,20 @@ POST 取号的请求体编码由 `token-request-headers` 中的 `Content-Type` �
 抛 `FeignAuthTokenException`，消息形如：
 
 ```text
-Token request failed: 401, error=invalid_client, error_description=client_secret is expired
-Token request failed: 502, body=<html>gateway blew up</html>
+Token request failed: 401, error=invalid_client
+Token request failed: 502
 Token request failed: 403
 ```
 
-正文超过 512 字符会被截断后再拼进消息（**常量**）。
+仅已知的标准 OAuth2 令牌错误码会出现在消息中；不回显 `error_description` 或响应正文。传输或 JSON 解析失败只保留底层异常类型，不附加原始异常。
 
 ### 6.6 凭据与传输安全
 
-**`token-url` 请使用 HTTPS**。配成明文 `http://` 时，`client_secret` 与返回的 access token 都明文过网，同网段中间人可直接取走；客户端凭证一旦泄露，等价于该 Client 的全部权限。starter 会在首次取号时按服务记一次 WARN（同一服务的多个 client 共用一个 `token-url`，因此每服务实际只有一条），回环地址（`localhost`、`127.*`、`::1`）视为本地开发用法不提示。生产环境仍须自行确认 `token-url` 为 HTTPS，且未放宽证书校验——WARN 只是提醒，starter 不会拒发请求。
+**`token-url` 请使用 HTTPS**。配成明文 `http://` 时，`client_secret` 与返回的 access token 都明文过网，同网段中间人可直接取走；客户端凭证一旦泄露，等价于该 Client 的全部权限。starter 会在首次取号时按服务记一次 WARN，只显示服务名，不打印 `token-url`；回环地址（`localhost`、`127.*`、`::1`）视为本地开发用法不提示。生产环境仍须自行确认 `token-url` 为 HTTPS，且未放宽证书校验——WARN 只是提醒，starter 不会拒发请求。
 
 > **已知边界**：`token-url` 缺少协议名时，错误形态取决于写法（首段是否含冒号）——
-> - 写成 `127.0.0.1:8080/oauth/token`（首段含冒号）：URI 解析直接失败，GET/POST 都在请求期抛 `FeignAuthConfigurationException: Invalid token-url: <原值>`；
-> - 写成 `api.example.com/oauth/token`（首段不含冒号）或 `ftp://api.example.com/...`：URI 能解析但不是可用的 HTTP 地址，失败发生在连接层，抛 `FeignAuthTokenException: Token request failed: null`，消息里不含配置键。
+> - 写成 `127.0.0.1:8080/oauth/token`（首段含冒号）：URI 解析直接失败，GET/POST 都在请求期抛 `FeignAuthConfigurationException: Invalid token-url for service '...'`；
+> - 写成 `api.example.com/oauth/token`（首段不含冒号）或 `ftp://api.example.com/...`：URI 能解析但不是可用的 HTTP 地址，失败发生在连接层，抛 `FeignAuthTokenException`，消息只标识底层异常类型。
 >
 > 排障时先核对 URL 写法。
 
@@ -1628,10 +1628,10 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `FeignAuth: invalid configuration feign-auth.http.*` | 超时/池大小越界 | 见 [5.8](#58-http) |
 | `FeignAuth: invalid configuration feign-auth.services.*.auth.expired-token-statuses=...` | 未配 `response-status-field` 时值不在 100–599 | 改正状态码，或改用 `response-status-field` + 业务码 |
 | `FeignAuth: feign-auth.cache.provider=redis but no RedisConnectionFactory...` | 未引入 data-redis 或排除了 RedisAutoConfiguration | 补依赖并配置 `spring.redis.*`，或改 `local` |
-| `Token request failed: 401, error=invalid_client...` | IdP 拒绝凭证 | 核对 id/secret、grant-type、认证方式 |
-| `Token request failed: 400, error=invalid_request...` | 请求形态不对 | 确认 Content-Type 与请求体编码一致 |
-| `Token request failed: null` | `token-url` 不是可用的 HTTP(S) 绝对地址（缺协议名或用了 `ftp://` 等非 HTTP 协议） | 补 `https://` |
-| `Invalid token-url: <原值>` | `token-url` 首段含冒号但缺协议名（如 `127.0.0.1:8080/token`），URI 解析失败 | 补 `https://` |
+| `Token request failed: 401, error=invalid_client` | IdP 拒绝凭证 | 核对 id/secret、grant-type、认证方式 |
+| `Token request failed: 400, error=invalid_request` | 请求形态不对 | 确认 Content-Type 与请求体编码一致 |
+| `Token request failed: <异常类型>` | 取号请求或读取响应失败 | 核对 URL、网络和超时配置 |
+| `Invalid token-url for service '...'` | `token-url` 无法解析为合法 URI | 核对服务的 `token-url` |
 | `Token field '...' not found or blank in response` | `token-field` 路径未命中或字段值无效 | 确认路径指向非空白字符串或数字 |
 | `Token field not found in response` | `access_token`、`accessToken`、`token` 均缺失或无效 | 确认至少一个默认字段包含非空白字符串或数字，或配置正确的 `token-field` |
 | `Token response exceeds 65536 bytes...` | 2xx 响应体超过 64 KiB | 检查 IdP 是否返回异常内容 |
@@ -1643,8 +1643,6 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `Failed to acquire lock for key: ...` | Redis 锁 60 次重试仍失败 | 检查是否有长事务占锁/Redis 故障 |
 | `FeignAuth: token eviction failed for service='...'` | Redis 驱逐异常 | 看 cause |
 | `Service config not found: <name>` | 内部服务名与配置对不上 | 检查服务名拼写 |
-
-> **`Token request failed: null` 与 `Invalid token-url` 的区别**：`token-url` 首段含冒号（如 `127.0.0.1:8080/token`）时 URI 解析直接失败，starter 快速失败并点名配置键；首段不含冒号（如 `api.example.com/token`）或使用非 HTTP 协议（如 `ftp://`）时 URI 能解析但不是可用的 HTTP 地址，失败发生在连接层，异常消息因此不含具体原因。
 
 ### 13.3 日志与可观测性
 
@@ -1661,7 +1659,7 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `...oauth2.lock.RedisLockProvider` | WARN | 解锁失败，锁会随 TTL 过期 |
 | `...oauth2.store.RedisTokenStore` | WARN | 反序列化失败/值类型异常，已删除坏键 |
 
-**这些日志不会打印令牌或密钥本身**；但 Redis 中存的是令牌明文，访问控制需自行保证。
+Starter 的取号失败日志不会回显端点 URL 或响应正文；这不涵盖 Apache HttpClient 的报文调试日志，生产环境应保持关闭。Redis 中仍存有令牌明文，访问控制需自行保证。
 
 ---
 
@@ -1811,7 +1809,6 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | 令牌 TTL 上限 | `86400` 秒（1 天） | `OAuth2TokenResponseParser` |
 | 取号响应体上限 | `65536` 字节（64 KiB） | `TokenResponseBodyReader` |
 | Feign 错误响应正文保留上限 | `65536` 字节（64 KiB） | `FeignAuthStatusHandler` |
-| 错误正文字段截断 | `512` 字符 | `OAuth2TokenResponseParser` |
 | 令牌驱逐冷却 | `30` 秒 | `TokenFetcher` |
 | `expires_in` 搜索深度 | `3` 层 | `OAuth2TokenResponseParser` |
 | 本地锁分段数 | `64` | `LocalLockProvider` |

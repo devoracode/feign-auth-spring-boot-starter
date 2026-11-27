@@ -29,8 +29,8 @@ public class OAuth2TokenResponseParser {
 
 	private static final int MAX_EXPIRES_IN_SEARCH_DEPTH = 3;
 
-	// 异常信息中保留的响应体上限：足够定位 IdP 错误，又不会把整页 HTML 塞进日志
-	private static final int MAX_ERROR_BODY_CHARS = 512;
+	private static final List<String> TOKEN_ERROR_CODES = Arrays.asList("invalid_request", "invalid_client",
+			"invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope");
 
 	private static final List<String> EXPIRES_IN_FIELD_NAMES = Arrays.asList("expires_in", "expiresIn", "expire_in",
 			"expireIn");
@@ -79,34 +79,23 @@ public class OAuth2TokenResponseParser {
 			throw ex;
 		}
 		catch (Exception ex) {
-			throw new FeignAuthTokenException("Parse token response failed: " + ex.getMessage(), ex);
+			throw new FeignAuthTokenException("Parse token response failed: " + ex.getClass().getSimpleName());
 		}
 	}
 
-	// 非 2xx 时 IdP 通常返回 {"error":..,"error_description":..}，只报状态码会让排障无从下手
 	private String describeFailure(int statusCode, String body) {
-		StringBuilder message = new StringBuilder("Token request failed: ").append(statusCode);
+		String message = "Token request failed: " + statusCode;
 		if (StringUtils.isBlank(body)) {
-			return message.toString();
+			return message;
 		}
 		try {
 			JsonNode root = this.objectMapper.readTree(body);
 			String error = textValue(root.get("error"));
-			String description = textValue(root.get("error_description"));
-			if (error != null || description != null) {
-				if (error != null) {
-					message.append(", error=").append(truncate(error));
-				}
-				if (description != null) {
-					message.append(", error_description=").append(truncate(description));
-				}
-				return message.toString();
-			}
+			return TOKEN_ERROR_CODES.contains(error) ? message + ", error=" + error : message;
 		}
 		catch (Exception ignored) {
-			// 响应体不是 JSON，走下方原文截断
+			return message;
 		}
-		return message.append(", body=").append(truncate(body)).toString();
 	}
 
 	private static String textValue(JsonNode node) {
@@ -115,13 +104,6 @@ public class OAuth2TokenResponseParser {
 		}
 		String value = node.asText();
 		return StringUtils.isNotBlank(value) ? value : null;
-	}
-
-	private static String truncate(String value) {
-		if (value.length() <= MAX_ERROR_BODY_CHARS) {
-			return value;
-		}
-		return value.substring(0, MAX_ERROR_BODY_CHARS) + "...(truncated)";
 	}
 
 	private static long resolveExpiresInSeconds(JsonNode root, Long configuredExpiresInSeconds) {

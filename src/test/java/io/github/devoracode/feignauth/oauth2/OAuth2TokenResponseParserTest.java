@@ -8,7 +8,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 class OAuth2TokenResponseParserTest {
 
@@ -256,40 +255,30 @@ class OAuth2TokenResponseParserTest {
 	}
 
 	@Test
-	void non2xxReportsErrorAndErrorDescriptionFromJsonBody() {
+	void non2xxReportsStandardErrorWithoutItsDescription() {
 		String body = "{\"error\":\"invalid_client\",\"error_description\":\"client_secret is expired\"}";
 
 		assertThatThrownBy(() -> this.parser.parse(401, body, 60L, null, null))
 				.isInstanceOf(FeignAuthTokenException.class)
-				.hasMessageContaining("401")
-				.hasMessageContaining("invalid_client")
-				.hasMessageContaining("client_secret is expired");
+				.hasMessage("Token request failed: 401, error=invalid_client")
+				.hasNoCause();
 	}
 
-	@Test
-	void non2xxReportsRawBodyWhenNotJson() {
-		String body = "<html>gateway blew up</html>";
-
+	@ParameterizedTest
+	@ValueSource(strings = {"<html>gateway blew up</html>", "{\"error\":\"provider-detail\"}"})
+	void non2xxOmitsRawBodyAndUnknownErrorCodes(String body) {
 		assertThatThrownBy(() -> this.parser.parse(502, body, 60L, null, null))
 				.isInstanceOf(FeignAuthTokenException.class)
-				.hasMessageContaining("502")
-				.hasMessageContaining("gateway blew up");
+				.hasMessage("Token request failed: 502")
+				.hasNoCause();
 	}
 
 	@Test
-	void non2xxTruncatesOversizedBody() {
-		StringBuilder builder = new StringBuilder("{\"error\":\"server_error\",\"error_description\":\"");
-		for (int i = 0; i < 4000; i++) {
-			builder.append('x');
-		}
-		builder.append("\"}");
-
-		FeignAuthTokenException thrown = catchThrowableOfType(
-				() -> this.parser.parse(500, builder.toString(), 60L, null, null), FeignAuthTokenException.class);
-
-		assertThat(thrown).isNotNull();
-		assertThat(thrown.getMessage()).contains("server_error");
-		assertThat(thrown.getMessage().length()).isLessThan(2048);
+	void malformedSuccessfulResponseOmitsParserMessageAndCause() {
+		assertThatThrownBy(() -> this.parser.parse(200, "{\"access_token\":responseMarker}", 60L, null, null))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessage("Parse token response failed: JsonParseException")
+				.hasNoCause();
 	}
 
 	@Test

@@ -9,6 +9,7 @@ import io.github.devoracode.feignauth.oauth2.TokenResponseBodyReader.ResponseBod
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.HttpEntity;
+import org.apache.http.ParseException;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
@@ -131,8 +132,8 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 			parameters.forEach(builder::addParameter);
 			uri = builder.build();
 		}
-		catch (URISyntaxException ex) {
-			throw new FeignAuthConfigurationException("Invalid token-url: " + auth.getTokenUrl());
+		catch (URISyntaxException ignored) {
+			throw new FeignAuthConfigurationException("Invalid token-url for service '" + serviceName + "'");
 		}
 
 		HttpGet request = new HttpGet(uri);
@@ -202,13 +203,12 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 	// GET/POST 共用：POST 分支此前把原始字符串交给 HttpPost(String)，非法 URL 抛的是 URI.create 的
 	// IllegalArgumentException，消息里既没有配置键、也看不出问题出在 token-url
 	private URI parseTokenUrl(String serviceName, FeignAuthProperties.Auth auth) {
-		String tokenUrl = auth.getTokenUrl();
 		URI uri;
 		try {
-			uri = new URI(tokenUrl.trim());
+			uri = new URI(auth.getTokenUrl().trim());
 		}
-		catch (URISyntaxException ex) {
-			throw new FeignAuthConfigurationException("Invalid token-url: " + tokenUrl);
+		catch (URISyntaxException ignored) {
+			throw new FeignAuthConfigurationException("Invalid token-url for service '" + serviceName + "'");
 		}
 		this.warnings.warnIfInsecureTokenUrl(serviceName, uri);
 		return uri;
@@ -231,8 +231,8 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 			return this.responseParser.parse(statusCode, body.getText(), auth.getExpireAheadSeconds(),
 					auth.getTokenField(), auth.getTokenExpiresInSeconds());
 		}
-		catch (IOException ex) {
-			throw new FeignAuthTokenException("Token request failed: " + ex.getMessage(), ex);
+		catch (IOException | ParseException | IllegalArgumentException ex) {
+			throw new FeignAuthTokenException("Token request failed: " + ex.getClass().getSimpleName());
 		}
 		finally {
 			closeResponse(response);
@@ -249,7 +249,7 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 			response.close();
 		}
 		catch (IOException ex) {
-			log.warn("Failed to close token response: " + ex.getMessage(), ex);
+			log.warn("Failed to close token response: {}", ex.getClass().getSimpleName());
 		}
 	}
 

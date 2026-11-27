@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -85,7 +86,8 @@ class OAuth2TokenRequestClientTest {
 
 		assertThatThrownBy(() -> client.requestToken("svc", service(this.tokenUrl), clientCredentials()))
 				.isInstanceOf(FeignAuthTokenException.class)
-				.hasStackTraceContaining("Read timed out");
+				.hasMessage("Token request failed: SocketTimeoutException")
+				.hasNoCause();
 	}
 
 	@Test
@@ -211,7 +213,7 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	@Test
-	void non2xxResponseBodyReachesExceptionFromClientSide() {
+	void non2xxResponseExposesOnlySafeDiagnostics() {
 		this.server.createContext("/token",
 				exchange -> respond(exchange, 400,
 						"{\"error\":\"unauthorized_client\",\"error_description\":\"grant_type not allowed\"}"));
@@ -220,9 +222,8 @@ class OAuth2TokenRequestClientTest {
 
 		assertThatThrownBy(() -> client.requestToken("svc", service(this.tokenUrl), clientCredentials()))
 				.isInstanceOf(FeignAuthTokenException.class)
-				.hasMessageContaining("400")
-				.hasMessageContaining("unauthorized_client")
-				.hasMessageContaining("grant_type not allowed");
+				.hasMessage("Token request failed: 400, error=unauthorized_client")
+				.hasNoCause();
 	}
 
 	@Test
@@ -507,13 +508,14 @@ class OAuth2TokenRequestClientTest {
 		// 缺协议名时旧写法：GET 走 URIBuilder 尚可，POST 的 new HttpPost(String) 抛的是不含配置键的
 		// IllegalArgumentException（M10）
 		for (String method : new String[] { "get", "post" }) {
-			FeignAuthProperties.Service service = service("127.0.0.1:" + this.server.getAddress().getPort() + "/token");
+			FeignAuthProperties.Service service = service("127.0.0.1:8080/token?key=test-url-marker");
 			service.getAuth().setMethod(method);
 
 			assertThatThrownBy(() -> createClient(new FeignAuthProperties.Http())
 					.requestToken("svc", service, clientCredentials()))
 					.isInstanceOf(FeignAuthConfigurationException.class)
-					.hasMessageContaining("Invalid token-url");
+					.hasMessage("Invalid token-url for service 'svc'")
+					.hasNoCause();
 		}
 	}
 
@@ -522,9 +524,9 @@ class OAuth2TokenRequestClientTest {
 		// 去重键与这条 WARN 都在 TokenEndpointWarnings 里，按客户端实例隔离
 		LogCaptures logs = LogCaptures.attach(TokenEndpointWarnings.class);
 		try {
-			OAuth2TokenRequestClient client = createClient(shortTimeoutHttp());
-			// 192.0.2.0/24 是保留的文档网段，不会真的连出去
-			FeignAuthProperties.Service first = service("http://192.0.2.1:9/token");
+			OAuth2TokenRequestClient client = clientReturning(null, new IOException());
+			FeignAuthProperties.Service first = service(
+					"http://user:test-url-marker@192.0.2.1:9/token?key=test-url-marker#test-url-marker");
 			FeignAuthProperties.Service sameAuthority = service("http://192.0.2.1:9/token");
 			FeignAuthProperties.Service otherAuthority = service("http://192.0.2.2:9/token");
 
@@ -535,7 +537,8 @@ class OAuth2TokenRequestClientTest {
 			probeTokenRequest(client, "gamma", otherAuthority);
 			probeTokenRequest(client, "gamma", otherAuthority);
 			assertThat(logs.count(Level.WARN)).isEqualTo(3L);
-			assertThat(logs.contains(Level.WARN, "token-url 'http://192.0.2.1:9/token' of service 'beta'")).isTrue();
+			assertThat(logs.contains(Level.WARN, "token-url of service 'beta' is not https")).isTrue();
+			assertThat(logs.contains(Level.WARN, "test-url-marker")).isFalse();
 
 			// 本地开发的明文回环地址是正常用法，不该刷 WARN
 			probeTokenRequest(client, "loopback", service(this.tokenUrl));
@@ -556,7 +559,8 @@ class OAuth2TokenRequestClientTest {
 			OAuth2AccessToken token = client.requestToken("svc", service(this.tokenUrl), clientCredentials());
 
 			assertThat(token.getAccessToken()).isEqualTo("t");
-			assertThat(logs.contains(Level.WARN, "Failed to close token response")).isTrue();
+			assertThat(logs.contains(Level.WARN, "Failed to close token response: IOException")).isTrue();
+			assertThat(logs.contains(Level.WARN, "connection is being destroyed")).isFalse();
 			assertThat(logs.count(Level.WARN)).isEqualTo(1L);
 		}
 		finally {
@@ -570,11 +574,12 @@ class OAuth2TokenRequestClientTest {
 
 		assertThatThrownBy(() -> client.requestToken("svc", service(this.tokenUrl), clientCredentials()))
 				.isInstanceOf(FeignAuthTokenException.class)
-				.hasStackTraceContaining("Token request failed: connection refused");
+				.hasMessage("Token request failed: IOException")
+				.hasNoCause();
 	}
 
 	@Test
-	void bodyReadFailureKeepsItsOwnCauseWhenCloseAlsoFails() {
+	void bodyReadFailureRemainsPrimaryWhenCloseAlsoFails() {
 		LogCaptures logs = LogCaptures.attach(OAuth2TokenRequestClient.class);
 		try {
 			FaultyCloseResponse response = tokenResponse(200);
@@ -584,7 +589,8 @@ class OAuth2TokenRequestClientTest {
 			// 读正文先失败时，主因仍是读失败；close 的那条只能进日志，不能顶替或改写它
 			assertThatThrownBy(() -> client.requestToken("svc", service(this.tokenUrl), clientCredentials()))
 					.isInstanceOf(FeignAuthTokenException.class)
-					.hasStackTraceContaining("Token request failed: body stream broke halfway");
+					.hasMessage("Token request failed: EOFException")
+					.hasNoCause();
 			assertThat(logs.contains(Level.WARN, "Failed to close token response")).isTrue();
 		}
 		finally {
@@ -610,14 +616,6 @@ class OAuth2TokenRequestClientTest {
 		catch (Exception ex) {
 			// 本测试只关心取号前发出的 WARN，连不上是预期内的
 		}
-	}
-
-	private static FeignAuthProperties.Http shortTimeoutHttp() {
-		FeignAuthProperties.Http http = new FeignAuthProperties.Http();
-		http.setConnectTimeout(Duration.ofMillis(200));
-		http.setConnectionRequestTimeout(Duration.ofMillis(200));
-		http.setSocketTimeout(Duration.ofMillis(200));
-		return http;
 	}
 
 	private AtomicReference<RecordedRequest> recordTokenRequests() {
@@ -688,7 +686,7 @@ class OAuth2TokenRequestClientTest {
 			return new InputStream() {
 				@Override
 				public int read() throws IOException {
-					throw new IOException("body stream broke halfway");
+					throw new EOFException("body stream broke halfway");
 				}
 			};
 		}

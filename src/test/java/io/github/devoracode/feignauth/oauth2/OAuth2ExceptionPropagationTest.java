@@ -1,5 +1,6 @@
 package io.github.devoracode.feignauth.oauth2;
 
+import ch.qos.logback.classic.Level;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.Client;
 import feign.Feign;
@@ -8,6 +9,7 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.feign.FeignAuthRequestInterceptor;
+import io.github.devoracode.feignauth.feign.LogCaptures;
 import io.github.devoracode.feignauth.feign.ServiceMatcher;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.lock.LocalLockProvider;
@@ -58,15 +60,21 @@ class OAuth2ExceptionPropagationTest {
 	}
 
 	@Test
-	void tokenEndpointTimeoutRemainsTheDirectCauseOfTheTokenError() throws IOException {
+	void tokenEndpointTimeoutReportsOnlyItsTypeToFeignAndLogs() throws IOException {
 		SocketTimeoutException timeout = new SocketTimeoutException("simulated token endpoint timeout");
 		when(this.tokenTransport.execute(any(HttpUriRequest.class))).thenThrow(timeout);
 		Orders orders = ordersClient(BASE_URL + "/token", new LocalTokenStore());
 
-		FeignAuthTokenException failure = assertThrows(FeignAuthTokenException.class, orders::list);
-
-		assertThat(failure).hasMessageStartingWith("Token request failed:");
-		assertThat(failure.getCause()).isSameAs(timeout);
+		LogCaptures logs = LogCaptures.attach(FeignAuthRequestInterceptor.class);
+		try {
+			assertThatThrownBy(orders::list).isExactlyInstanceOf(FeignAuthTokenException.class)
+					.hasMessage("Token request failed: SocketTimeoutException").hasNoCause();
+			assertThat(logs.contains(Level.ERROR, "Token request failed: SocketTimeoutException")).isTrue();
+			assertThat(logs.contains(Level.ERROR, timeout.getMessage())).isFalse();
+		}
+		finally {
+			logs.detach();
+		}
 	}
 
 	@Test

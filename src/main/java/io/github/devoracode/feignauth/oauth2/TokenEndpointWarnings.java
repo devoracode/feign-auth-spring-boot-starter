@@ -11,8 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 取号端点的安全告警：凭据进 query string、token-url 非 https。
  *
  * <p>取号是可能反复发生的路径（令牌过期、被驱逐），同一原因的 WARN 只记一次，去重键由本类持有；
- * 键按 {@link OAuth2TokenRequestClient} 实例隔离（即每个客户端一份），与抽取前的字段生命周期一致。
- * 两条文案逐字不变。</p>
+ * 键按 {@link OAuth2TokenRequestClient} 实例隔离（即每个客户端一份），与抽取前的字段生命周期一致。</p>
  *
  * @author Wenjie Liu
  * @since 2.0.0
@@ -36,14 +35,14 @@ final class TokenEndpointWarnings {
 	// 回环地址是本地开发的正常用法，不提示
 	void warnIfInsecureTokenUrl(String serviceName, URI uri) {
 		String scheme = uri.getScheme();
-		if (scheme == null || "https".equalsIgnoreCase(scheme) || isLoopbackHost(uri.getHost())) {
+		String host = uri.getHost();
+		if (scheme == null || "https".equalsIgnoreCase(scheme) || isLoopbackHost(host)) {
 			return;
 		}
 		if (this.warnedOnce.add("insecure-token-url:" + serviceName + ":"
-				+ scheme.toLowerCase(Locale.ROOT) + "://" + uri.getAuthority())) {
-			log.warn("FeignAuth: token-url '" + uri + "' of service '" + serviceName
-					+ "' is not https; client credentials and access tokens"
-					+ " can be read or modified in transit");
+				+ scheme.toLowerCase(Locale.ROOT) + "://" + host + ":" + uri.getPort())) {
+			log.warn("FeignAuth: token-url of service '{}' is not https; client credentials and access tokens"
+					+ " can be read or modified in transit", serviceName);
 		}
 	}
 
