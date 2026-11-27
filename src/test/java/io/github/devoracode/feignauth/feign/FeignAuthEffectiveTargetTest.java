@@ -12,7 +12,12 @@ import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.header.HeaderCustomizer;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.header.RequestContext;
+import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
+import io.github.devoracode.feignauth.oauth2.OAuth2ClientMatcher;
+import io.github.devoracode.feignauth.oauth2.OAuth2TokenRequestClient;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
+import io.github.devoracode.feignauth.oauth2.lock.LocalLockProvider;
+import io.github.devoracode.feignauth.oauth2.store.LocalTokenStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 
@@ -20,6 +25,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -149,6 +155,47 @@ class FeignAuthEffectiveTargetTest {
     }
 
     @Test
+    void scopedOAuth2RetryRefreshesOnlyTheClientMatchingTheRelativePath() {
+        FeignAuthProperties.Client ordersClient = new FeignAuthProperties.Client();
+        ordersClient.setId("orders");
+        ordersClient.setPathPrefixes(Collections.singletonList("/orders"));
+        FeignAuthProperties.Client defaultClient = new FeignAuthProperties.Client();
+        defaultClient.setId("default");
+        FeignAuthProperties.Service service = new FeignAuthProperties.Service();
+        service.setBaseUrl(CATALOG_URL + "/api//v1/");
+        service.getAuth().setType("oauth2");
+        service.getAuth().setClients(Arrays.asList(defaultClient, ordersClient));
+        FeignAuthProperties properties = new FeignAuthProperties();
+        properties.getServices().put("catalog", service);
+
+        LocalTokenStore tokenStore = new LocalTokenStore();
+        tokenStore.put("catalog:default", token("default-token"));
+        tokenStore.put("catalog:orders", token("orders-initial"));
+        OAuth2TokenRequestClient tokenEndpoint = mock(OAuth2TokenRequestClient.class);
+        when(tokenEndpoint.requestToken("catalog", service, ordersClient)).thenReturn(token("orders-refreshed"));
+        TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenEndpoint,
+            tokenStore, new LocalLockProvider());
+        ServiceMatcher matcher = new ServiceMatcher(properties);
+        List<Request> requests = new ArrayList<>();
+        Orders orders = Feign.builder()
+            .requestInterceptor(new FeignAuthRequestInterceptor(matcher, tokenFetcher, new HeaderManager(), properties))
+            .errorDecoder(new FeignAuthErrorDecoder(matcher, tokenFetcher, new ObjectMapper()))
+            .retryer(new Retryer.Default(1, 1, 2))
+            .client((request, options) -> {
+                requests.add(request);
+                return response(request, requests.size() == 1 ? 401 : 200);
+            })
+            .target(Orders.class, CATALOG_URL + "/api/v1");
+
+        assertThat(orders.list()).isEqualTo("ok");
+        String requestUrl = CATALOG_URL + "/api/v1/orders";
+        assertThat(requests).extracting(Request::url).containsExactly(requestUrl, requestUrl);
+        assertThat(requests.get(0).headers().get("x-token")).containsExactly("orders-initial");
+        assertThat(requests.get(1).headers().get("x-token")).containsExactly("orders-refreshed");
+        assertThat(tokenStore.get("catalog:default").getAccessToken()).isEqualTo("default-token");
+    }
+
+    @Test
     void retryToAnUnmatchedDestinationClearsOnlyThePreviouslyInjectedHeaders() {
         FeignAuthProperties properties = catalogProperties();
         properties.setFailOnNoMatch(false);
@@ -244,6 +291,13 @@ class FeignAuthEffectiveTargetTest {
     private static Response response(Request request, int status) {
         return Response.builder().request(request).status(status).headers(Collections.emptyMap())
             .body("ok", StandardCharsets.UTF_8).build();
+    }
+
+    private static OAuth2AccessToken token(String value) {
+        OAuth2AccessToken token = new OAuth2AccessToken();
+        token.setAccessToken(value);
+        token.setExpireAt(System.currentTimeMillis() + 60_000L);
+        return token;
     }
 
 }

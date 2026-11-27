@@ -61,7 +61,7 @@ public class TokenFetcher {
 	/**
 	 * 返回给定服务与请求路径对应的有效 OAuth2 访问令牌。
 	 * @param serviceName 逻辑服务名
-	 * @param requestPath 归一化后的请求路径
+	 * @param requestPath 用于 Client 匹配的路径，不含服务 {@code base-url} 的基础目录
 	 * @return 非空的访问令牌
 	 */
 	public String getToken(String serviceName, String requestPath) {
@@ -80,7 +80,7 @@ public class TokenFetcher {
 	 * <p>同一缓存键在 30 秒冷却期内重复调用会被抑制，以防止持续 401
 	 * 场景下反复清缓存、刷新令牌并轰击 IdP。
 	 * @param serviceName 逻辑服务名
-	 * @param requestPath 归一化后的请求路径
+	 * @param requestPath 与取令牌时相同的 Client 匹配路径，不含服务 {@code base-url} 的基础目录
 	 * @return 当缓存令牌被移除时返回 {@code true}；处于冷却期或未命中缓存时返回 {@code false}
 	 */
 	public boolean invalidateToken(String serviceName, String requestPath) {
@@ -142,7 +142,7 @@ public class TokenFetcher {
 	 * 选择与给定请求路径最匹配的 OAuth2 Client。
 	 * @param serviceName 逻辑服务名
 	 * @param service 服务配置
-	 * @param requestPath 归一化后的请求路径
+	 * @param requestPath 用于 Client 匹配的路径，不含服务 {@code base-url} 的基础目录
 	 * @return 选中的 Client
 	 */
 	public FeignAuthProperties.Client resolveClient(String serviceName, FeignAuthProperties.Service service,

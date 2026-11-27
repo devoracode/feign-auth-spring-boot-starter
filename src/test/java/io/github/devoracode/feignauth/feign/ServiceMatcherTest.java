@@ -105,7 +105,9 @@ class ServiceMatcherTest {
 		ServiceMatcher matcher = new ServiceMatcher(properties(
 				service("order", "https://api.example.com/api/v1", "api-key", "/orders", "/api/v10/orders")));
 
-		assertThat(matcher.match("https://api.example.com", "/api/v1/orders/1").getServiceName()).isEqualTo("order");
+		ResolvedService resolved = matcher.match("https://api.example.com", "/api/v1/orders/1");
+		assertThat(resolved.getServiceName()).isEqualTo("order");
+		assertThat(resolved.getRelativeRequestPath()).isEqualTo("/orders/1");
 		assertThat(matcher.match("https://api.example.com", "/orders/1")).isNull();
 		assertThat(matcher.match("https://api.example.com", "/api/v10/orders/1")).isNull();
 	}
@@ -118,11 +120,20 @@ class ServiceMatcherTest {
 		ServiceMatcher matcher = new ServiceMatcher(properties(
 				service("orders", baseUrl + "/v1/orders/", "api-key"), users));
 
-		assertThat(matcher.match(baseUrl, "/v1/orders").getServiceName()).isEqualTo("orders");
+		ResolvedService atBasePath = matcher.match(baseUrl, "/v1/orders");
+		assertThat(atBasePath.getServiceName()).isEqualTo("orders");
+		assertThat(atBasePath.getRelativeRequestPath()).isEqualTo("/");
 		assertThat(matcher.match(baseUrl, "/v1/orders/1").getServiceName()).isEqualTo("orders");
 		assertThat(matcher.match(baseUrl, "/v1/users/1").getServiceName()).isEqualTo("users");
 		assertThat(matcher.match(baseUrl, "/v1/orders-archive/1")).isNull();
 		assertThat(matcher.match(baseUrl, "/v2/orders/1")).isNull();
+	}
+
+	@Test
+	void resolvedServiceFromTheTwoArgumentConstructorKeepsTheOriginalPath() {
+		ResolvedService resolved = new ResolvedService("orders", new FeignAuthProperties.Service());
+
+		assertThat(resolved.routePathOr("/v1/orders/1")).isEqualTo("/v1/orders/1");
 	}
 
 	@Test

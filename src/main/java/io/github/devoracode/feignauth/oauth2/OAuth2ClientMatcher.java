@@ -17,7 +17,7 @@ public class OAuth2ClientMatcher {
 	 * 选择与给定请求路径最匹配的 OAuth2 Client。
 	 * @param serviceName 逻辑服务名
 	 * @param service 服务配置
-	 * @param requestPath 归一化后的请求路径
+	 * @param requestPath 用于 Client 匹配的路径，不含服务 {@code base-url} 的基础目录
 	 * @return 选中的 Client
 	 */
 	public FeignAuthProperties.Client match(String serviceName, FeignAuthProperties.Service service,

@@ -199,7 +199,7 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         Assert.notNull(this.tokenFetcher, "tokenFetcher must not be null for OAuth2 services");
         String token;
         try {
-            token = this.tokenFetcher.getToken(resolved.getServiceName(), requestPath);
+            token = this.tokenFetcher.getToken(resolved.getServiceName(), resolved.routePathOr(requestPath));
         } catch (Exception ex) {
             String errorMessage = "FeignAuth [oauth2] failed to obtain token for service='"
                 + resolved.getServiceName() + "', path=" + requestPath;

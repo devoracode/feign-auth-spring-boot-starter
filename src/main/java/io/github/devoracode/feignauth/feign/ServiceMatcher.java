@@ -112,7 +112,7 @@ public class ServiceMatcher {
 			if (matchLength > 0) {
 				if (matchLength > bestPrefixLength) {
 					bestPrefixLength = matchLength;
-					bestPrefixMatch = new ResolvedService(entry.getKey(), service);
+					bestPrefixMatch = new ResolvedService(entry.getKey(), service, relativePath);
 					ambiguousPrefixMatch = false;
 				}
 				else if (matchLength == bestPrefixLength) {
@@ -123,7 +123,7 @@ public class ServiceMatcher {
 				int basePathLength = basePath.length();
 				if (basePathLength > bestFallbackLength) {
 					bestFallbackLength = basePathLength;
-					fallbackMatch = new ResolvedService(entry.getKey(), service);
+					fallbackMatch = new ResolvedService(entry.getKey(), service, relativePath);
 					ambiguousFallbackMatch = false;
 				}
 				else if (basePathLength == bestFallbackLength) {

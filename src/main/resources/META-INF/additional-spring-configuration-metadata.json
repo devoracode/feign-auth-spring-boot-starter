@@ -141,7 +141,7 @@
     {
       "name": "feign-auth.services.*.auth.clients[].path-prefixes",
       "type": "java.util.List<java.lang.String>",
-      "description": "Request path prefixes routed to this OAuth2 client. Omit to define the default client for the service."
+      "description": "Request path prefixes relative to the configured base path for this OAuth2 client. Omit to define the default client for the service."
     },
     {
       "name": "feign-auth.services.*.auth.path-prefixes",

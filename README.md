@@ -834,7 +834,9 @@ feign-auth:
 | `/api/measure/telemetry/x` | `telemetry-client` |
 | `/api/measure/other` | `default-client` |
 
-每个 Client 独立缓存，缓存键 `{服务名}:{clientId}`。
+如果 `base-url` 带基础目录（例如 `https://api.service-a.com/v1`），则请求 `/v1/api/measure/event/1` 用 `/api/measure/event/1` 匹配 Client。读取令牌和过期后驱逐缓存使用同一个服务内路径，实际请求 URL 不变。每个 Client 独立缓存，缓存键 `{服务名}:{clientId}`。
+
+升级时，请检查带基础目录的服务：如果旧配置在 `clients[].path-prefixes` 中重复写了基础目录，需去掉这段前缀，否则可能命中默认 Client 或无法匹配。未配置基础目录的服务不受影响。
 
 ### 7.4 路径归一化口径
 
@@ -845,7 +847,7 @@ feign-auth:
 - 折叠连续斜杠（`//` → `/`）；
 - 去掉末尾斜杠（根路径 `/` 保留）。
 
-鉴权头注入、过期令牌驱逐、Client 的 `path-prefixes` 匹配，以及配置 `base-url` 中作为外层前缀的那段路径，都走这一口径。因此 `base-url: https://api.x.com/api//`、`https://api.x.com/api//v1` 这类写法，或 `{}` 变量展开出的多余斜杠，不会出现「头注入了 A Client 的令牌、驱逐时却去找另一个 Client」的错配。
+鉴权头注入和过期令牌驱逐先按同一口径归一化完整路径。配置的 `base-url` 路径也使用这一口径，例如 `/api//v1` 按 `/api/v1` 匹配。选定服务后，取令牌和驱逐都复用去掉基础目录后得到的路径匹配 Client。
 
 **例外：**`auth.path-prefixes` 与 `clients[].path-prefixes` 里的前缀本身只做 `normalizePath`（补 `/`、去查询串），**不折叠 `//`**——把前缀写成 `/api//measure` 匹配不上已折叠的请求路径。
 
@@ -1532,6 +1534,8 @@ public Retryer threeAttemptsRetryer() {
 | `ObjectMapper` | 类 | 应用里已有的（Spring Boot 的 Jackson 自动配置）优先，用于令牌响应解析与 JSON 请求体序列化 |
 | `OAuth2TokenRequestClient` | 类 | 内置 Apache HttpClient 让位 |
 | `ServiceMatcher` / `OAuth2ClientMatcher` / `HeaderManager` | 类 | 可替换，用于自定义匹配策略或完全接管 Header 管线 |
+
+**自定义鉴权路由**：内置 `ServiceMatcher` 将服务内路径传给 `TokenFetcher` 和 `OAuth2ClientMatcher`。自定义 `ServiceMatcher` 可在构造 `ResolvedService` 时传入第三个参数指定该路径；沿用两参数构造方法时仍使用完整请求路径。
 
 **替换 `TokenStore` 与 `LockProvider` 时建议两者一起替换**：只替换其一时，另一侧仍按 `cache.provider` 装配，`provider: redis` 下仍需要 `RedisConnectionFactory`。
 

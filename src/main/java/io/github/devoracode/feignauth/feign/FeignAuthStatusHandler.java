@@ -199,7 +199,8 @@ final class FeignAuthStatusHandler {
 	private Exception handleExpiredToken(String methodKey, Response response, ResolvedService resolved,
 			ResolvedRequest request, Integer detectedStatus) {
 
-		boolean evicted = this.tokenFetcher.invalidateToken(resolved.getServiceName(), request.getRequestPath());
+		boolean evicted = this.tokenFetcher.invalidateToken(resolved.getServiceName(),
+				resolved.routePathOr(request.getRequestPath()));
 		if (!evicted) {
 			// 冷却期内不再清缓存重试：持续 401 说明新令牌同样被拒，重试只会放大请求量
 			String message = failureMessage(resolved.getServiceName(), detectedStatus,
