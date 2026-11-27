@@ -6,7 +6,6 @@ import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.lock.LocalLockProvider;
-import io.github.devoracode.feignauth.oauth2.lock.LockProvider;
 import io.github.devoracode.feignauth.oauth2.store.LocalTokenStore;
 import io.github.devoracode.feignauth.oauth2.store.TokenStore;
 import org.apache.http.HttpVersion;
@@ -175,12 +174,8 @@ class TokenFetcherTest {
 	}
 
 	private static TokenFetcher createTokenFetcher(FeignAuthProperties properties, TokenStore tokenStore) {
-		ObjectMapper objectMapper = new ObjectMapper();
-		OAuth2TokenRequestClient tokenRequestClient = new OAuth2TokenRequestClient(
-				new OAuth2TokenResponseParser(objectMapper), new HeaderManager(), objectMapper,
-				new FeignAuthProperties.Http());
-		LockProvider lockProvider = new LocalLockProvider();
-		return new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenRequestClient, tokenStore, lockProvider);
+		return new TokenFetcher(properties, new OAuth2ClientMatcher(), mock(OAuth2TokenRequestClient.class),
+				tokenStore, new LocalLockProvider());
 	}
 
 	private static Map<String, FeignAuthProperties.Service> services(FeignAuthProperties.Service service) {

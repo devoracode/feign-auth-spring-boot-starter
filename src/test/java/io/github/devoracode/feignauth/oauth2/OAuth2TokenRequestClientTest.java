@@ -33,16 +33,21 @@ import java.net.InetSocketAddress;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertAll;
 
 class OAuth2TokenRequestClientTest {
+
+	private final List<OAuth2TokenRequestClient> clients = new ArrayList<>();
 
 	private HttpServer server;
 
@@ -56,8 +61,15 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	@AfterEach
-	void stopServer() {
-		this.server.stop(0);
+	void closeClientsAndStopServer() {
+		try {
+			closeClients();
+		}
+		finally {
+			if (this.server != null) {
+				this.server.stop(0);
+			}
+		}
 	}
 
 	@Test
@@ -77,18 +89,24 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	@Test
-	void closeShutsDownConnectionPool() throws IOException {
+	void closingTrackedClientsShutsDownEveryConnectionPool() {
 		this.server.createContext("/token",
 				exchange -> respond(exchange, 200, "{\"access_token\":\"t\",\"expires_in\":600}"));
 
-		OAuth2TokenRequestClient client = createClient(new FeignAuthProperties.Http());
-		OAuth2AccessToken token = client.requestToken("svc", service(this.tokenUrl), clientCredentials());
-		assertThat(token.getAccessToken()).isEqualTo("t");
+		FeignAuthProperties.Http http = new FeignAuthProperties.Http();
+		List<OAuth2TokenRequestClient> opened = Arrays.asList(createClient(http), createClient(http));
+		FeignAuthProperties.Service service = service(this.tokenUrl);
+		FeignAuthProperties.Client credentials = clientCredentials();
+		for (OAuth2TokenRequestClient client : opened) {
+			assertThat(client.requestToken("svc", service, credentials).getAccessToken()).isEqualTo("t");
+		}
 
-		client.close();
+		closeClients();
 
-		assertThatThrownBy(() -> client.requestToken("svc", service(this.tokenUrl), clientCredentials()))
-				.hasStackTraceContaining("shut down");
+		for (OAuth2TokenRequestClient client : opened) {
+			assertThatThrownBy(() -> client.requestToken("svc", service, credentials))
+					.hasStackTraceContaining("shut down");
+		}
 	}
 
 	@Test
@@ -262,9 +280,8 @@ class OAuth2TokenRequestClientTest {
 
 		ObjectMapper wrappingMapper = new ObjectMapper();
 		wrappingMapper.enable(com.fasterxml.jackson.databind.SerializationFeature.WRAP_ROOT_VALUE);
-		OAuth2TokenRequestClient client = new OAuth2TokenRequestClient(
-				new OAuth2TokenResponseParser(new ObjectMapper()), new HeaderManager(), wrappingMapper,
-				new FeignAuthProperties.Http());
+		OAuth2TokenRequestClient client = createClient(new OAuth2TokenResponseParser(new ObjectMapper()),
+				wrappingMapper, new FeignAuthProperties.Http());
 
 		client.requestToken("svc", service(this.tokenUrl), clientCredentials());
 		assertThat(receivedBody.get()).startsWith("{\"HashMap\":");
@@ -296,8 +313,7 @@ class OAuth2TokenRequestClientTest {
 				return super.parse(statusCode, body, expireAheadSeconds, tokenField, configuredExpiresInSeconds);
 			}
 		};
-		OAuth2TokenRequestClient client = new OAuth2TokenRequestClient(capturing, new HeaderManager(),
-				new ObjectMapper(), new FeignAuthProperties.Http());
+		OAuth2TokenRequestClient client = createClient(capturing, new ObjectMapper(), new FeignAuthProperties.Http());
 
 		assertThatThrownBy(() -> client.requestToken("svc", service(this.tokenUrl), clientCredentials()))
 				.isInstanceOf(FeignAuthTokenException.class);
@@ -316,14 +332,13 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	@Test
-	void hugeTimeoutIsTruncatedToIntMaxInsteadOfOverflowing() throws IOException {
+	void hugeTimeoutIsTruncatedToIntMaxInsteadOfOverflowing() {
 		// 超过 int 上限的时长按既有约定截断为 Integer.MAX_VALUE；修复前 toMillis() 的 multiplyExact
 		// 会先抛 ArithmeticException，绕过点名配置键的异常口径
 		FeignAuthProperties.Http http = new FeignAuthProperties.Http();
 		http.setSocketTimeout(Duration.ofSeconds(Long.MAX_VALUE / 2));
 
-		OAuth2TokenRequestClient client = createClient(http);
-		client.close();
+		createClient(http);
 	}
 
 	private static String repeat(char value, int count) {
@@ -632,8 +647,8 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	private OAuth2TokenRequestClient clientReturning(CloseableHttpResponse response, IOException transportFailure) {
-		return new OAuth2TokenRequestClient(new OAuth2TokenResponseParser(new ObjectMapper()), new HeaderManager(),
-				new ObjectMapper(), new StubHttpClient(response, transportFailure));
+		return trackClient(new OAuth2TokenRequestClient(new OAuth2TokenResponseParser(new ObjectMapper()),
+				new HeaderManager(), new ObjectMapper(), new StubHttpClient(response, transportFailure)));
 	}
 
 	private static FaultyCloseResponse tokenResponse(int status) {
@@ -748,7 +763,26 @@ class OAuth2TokenRequestClientTest {
 
 	private OAuth2TokenRequestClient createClient(FeignAuthProperties.Http http) {
 		OAuth2TokenResponseParser parser = new OAuth2TokenResponseParser(new ObjectMapper());
-		return new OAuth2TokenRequestClient(parser, new HeaderManager(), new ObjectMapper(), http);
+		return createClient(parser, new ObjectMapper(), http);
+	}
+
+	private OAuth2TokenRequestClient createClient(OAuth2TokenResponseParser parser, ObjectMapper mapper,
+			FeignAuthProperties.Http http) {
+		return trackClient(new OAuth2TokenRequestClient(parser, new HeaderManager(), mapper, http));
+	}
+
+	private OAuth2TokenRequestClient trackClient(OAuth2TokenRequestClient client) {
+		this.clients.add(client);
+		return client;
+	}
+
+	private void closeClients() {
+		try {
+			assertAll("close token request clients", this.clients.stream().map(client -> client::close));
+		}
+		finally {
+			this.clients.clear();
+		}
 	}
 
 	private static FeignAuthProperties.Service service(String tokenUrl) {
