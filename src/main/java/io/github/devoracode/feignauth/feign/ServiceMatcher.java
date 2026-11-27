@@ -11,12 +11,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.regex.Pattern;
 
 /**
  * 基于基础 URL 与路径，为发出的 Feign 请求解析匹配的配置服务。
  * <p>
  * 基础 URL 按 {@code scheme://host:port} authority 归一化比较（补全默认端口、忽略大小写），
- * 配置 base-url 携带的路径段视为外层前缀：请求路径落在其下时先剥离再做前缀匹配。
+ * 配置 base-url 携带的路径段限定服务的匹配范围；段边界匹配后才剥离该路径段并匹配前缀或兜底。
  * <p>
  * 本类每个请求都会被调用一次，因此匹配走单趟、不分配中间集合，URL 派生值按 URL 串记忆化。
  *
@@ -27,6 +28,9 @@ public class ServiceMatcher {
 
 	/** URL 派生值缓存的条目上限：配置里的 base-url 通常只有几个，动态 target 也不该无界增长 */
 	private static final int MAX_URL_CACHE_ENTRIES = 256;
+
+	private static final Pattern AMBIGUOUS_SCOPED_PATH = Pattern.compile(
+			"/(?:\\.|%2e){1,2}(?=/|$)|[;\\\\]|%(?:2f|3b|5c)", Pattern.CASE_INSENSITIVE);
 
 	private final FeignAuthProperties properties;
 
@@ -41,10 +45,10 @@ public class ServiceMatcher {
 
 	/**
 	 * 解析应当处理给定请求的配置服务。
-	 * @param baseUrl Feign target 的基础 URL
+	 * @param baseUrl Feign 请求的有效基础 URL
 	 * @param requestPath 归一化后的请求路径
-	 * @return 解析得到的服务；若没有服务匹配该基础 URL 则返回 {@code null}
-	 * @throws FeignAuthConfigurationException authority 匹配但 auth 配置非法（缺失或 type 无法识别）时抛出
+	 * @return 解析得到的服务；若没有服务匹配则返回 {@code null}
+	 * @throws FeignAuthConfigurationException 匹配结果有歧义，或符合 authority 和基础路径的候选配置均非法
 	 */
 	public ResolvedService match(String baseUrl, String requestPath) {
 		Map<String, FeignAuthProperties.Service> services = this.properties.getServices();
@@ -52,21 +56,41 @@ public class ServiceMatcher {
 			return null;
 		}
 
-		String requestAuthority = authorityKey(baseUrl);
+		String requestAuthority = authorityKey(baseUrl, derive(baseUrl));
 		// 单趟完成匹配：路径前缀最长的服务优先，没有任何前缀命中时才考虑 fallback。
 		// 排序与中间集合都省掉（本方法每个请求都会执行），非法配置信息按需拼接（只有要报错时才读）
 		ResolvedService bestPrefixMatch = null;
 		int bestPrefixLength = 0;
 		boolean ambiguousPrefixMatch = false;
 		ResolvedService fallbackMatch = null;
-		int fallbackCount = 0;
+		int bestFallbackLength = -1;
+		boolean ambiguousFallbackMatch = false;
+		Boolean ambiguousScopedPath = null;
 		int validCandidates = 0;
 		StringBuilder invalidConfigs = null;
 
 		for (Map.Entry<String, FeignAuthProperties.Service> entry : services.entrySet()) {
 			FeignAuthProperties.Service service = entry.getValue();
-			if (service == null || !requestAuthority.equals(authorityKey(service.getBaseUrl()))) {
+			if (service == null) {
 				continue;
+			}
+			String serviceBaseUrl = service.getBaseUrl();
+			PathUtils.BaseUrlParts configuredUrl = derive(serviceBaseUrl);
+			if (!requestAuthority.equals(authorityKey(serviceBaseUrl, configuredUrl))) {
+				continue;
+			}
+			String basePath = configuredUrl.getAuthority() != null ? configuredUrl.getBasePath() : "";
+			String relativePath = relativePathWithinBase(requestPath, basePath);
+			if (relativePath == null) {
+				continue;
+			}
+			if (!basePath.isEmpty()) {
+				if (ambiguousScopedPath == null) {
+					ambiguousScopedPath = AMBIGUOUS_SCOPED_PATH.matcher(requestPath).find();
+				}
+				if (ambiguousScopedPath) {
+					continue;
+				}
 			}
 			FeignAuthProperties.Auth auth = service.getAuth();
 			if (auth == null) {
@@ -84,9 +108,7 @@ public class ServiceMatcher {
 			}
 			validCandidates++;
 
-			// 配置 base-url 携带的路径段是外层前缀：请求路径落在其下时先剥离再匹配
-			int matchLength = bestPrefixMatchLength(auth, authType,
-					stripConfiguredBasePath(requestPath, basePath(service.getBaseUrl())));
+			int matchLength = bestPrefixMatchLength(auth, authType, relativePath);
 			if (matchLength > 0) {
 				if (matchLength > bestPrefixLength) {
 					bestPrefixLength = matchLength;
@@ -98,9 +120,14 @@ public class ServiceMatcher {
 				}
 			}
 			if (auth.isFallback()) {
-				fallbackCount++;
-				if (fallbackMatch == null) {
+				int basePathLength = basePath.length();
+				if (basePathLength > bestFallbackLength) {
+					bestFallbackLength = basePathLength;
 					fallbackMatch = new ResolvedService(entry.getKey(), service);
+					ambiguousFallbackMatch = false;
+				}
+				else if (basePathLength == bestFallbackLength) {
+					ambiguousFallbackMatch = true;
 				}
 			}
 		}
@@ -122,10 +149,7 @@ public class ServiceMatcher {
 			return bestPrefixMatch;
 		}
 
-		if (fallbackCount == 0) {
-			return null;
-		}
-		if (fallbackCount > 1) {
+		if (ambiguousFallbackMatch) {
 			throw new FeignAuthConfigurationException("Multiple fallback services configured for baseUrl=" + baseUrl);
 		}
 		return fallbackMatch;
@@ -143,16 +167,12 @@ public class ServiceMatcher {
 	}
 
 	// 解析失败（如服务发现名）时退化为小写去空白的原串，保持旧有字符串比较语义
-	private String authorityKey(String url) {
-		String authority = derive(url).getAuthority();
+	private static String authorityKey(String url, PathUtils.BaseUrlParts parts) {
+		String authority = parts.getAuthority();
 		if (authority != null) {
 			return authority;
 		}
 		return StringUtils.isBlank(url) ? "" : StringUtils.strip(url).toLowerCase(Locale.ROOT);
-	}
-
-	private String basePath(String url) {
-		return derive(url).getBasePath();
 	}
 
 	// 一个 URL 串只解析一次，authority 与 basePath 两个派生值同时得到；null 不入缓存也不报错，与旧实现一致
@@ -171,17 +191,17 @@ public class ServiceMatcher {
 		return computed;
 	}
 
-	private static String stripConfiguredBasePath(String requestPath, String basePath) {
-		if (StringUtils.isBlank(basePath) || StringUtils.isBlank(requestPath)) {
-			return requestPath;
+	private static String relativePathWithinBase(String requestPath, String basePath) {
+		if (basePath.isEmpty()) {
+			return StringUtils.defaultString(requestPath);
 		}
-		if (requestPath.equals(basePath)) {
+		if (requestPath == null || !requestPath.startsWith(basePath)) {
+			return null;
+		}
+		if (requestPath.length() == basePath.length()) {
 			return "/";
 		}
-		if (requestPath.startsWith(basePath) && requestPath.charAt(basePath.length()) == '/') {
-			return requestPath.substring(basePath.length());
-		}
-		return requestPath;
+		return requestPath.charAt(basePath.length()) == '/' ? requestPath.substring(basePath.length()) : null;
 	}
 
 	private static int bestPrefixMatchLength(FeignAuthProperties.Auth auth, AuthType authType, String requestPath) {

@@ -90,7 +90,7 @@ feign-auth
 |---|---|---|
 | **服务（Service）** | 一个对外 API 的鉴权配置单元。由 `base-url` 的 authority + 路径前缀决定命中范围 | 缓存键前缀、日志、`HeaderCustomizer#supports` |
 | **客户端凭证（Client）** | 一组 `id` / `secret`。一个服务下可有多组，按路径前缀路由 | 缓存键后半段、取号请求参数 |
-| **兜底（Fallback）** | 路径前缀都不命中时使用的那一项。每个 base-url 只能有一个兜底 | 服务级（api-key 无前缀）/ 客户端级（oauth2 有默认凭证） |
+| **兜底（Fallback）** | 路径前缀都不命中时使用的那一项。服务级兜底受 `base-url` 的路径范围限制 | 服务级（api-key 无前缀）/ 客户端级（oauth2 有默认凭证） |
 | **缓存键** | `{服务名}:{clientId}`，令牌按它存取 | 本地 Map 与 Redis 共用 |
 | **重放（Replay）** | 令牌过期时清缓存并把请求再发一次 | `ErrorDecoder` + Feign `Retryer` |
 
@@ -103,7 +103,7 @@ Feign 业务请求
    │
    ├─▶ RequestInterceptor（正向）
    │     1. 按本次实际请求 URL 提取服务地址和请求路径；模板还没有绝对地址时才用声明的 target 补全
-   │     2. ServiceMatcher：authority 过滤 → 剥 base-url 路径前缀 → 最长 path-prefixes → 兜底
+   │     2. ServiceMatcher：authority 和基础路径过滤 → 最长 path-prefixes → 最具体的兜底
    │     3. 选定服务后：OAuth2 选 Client / API Key 直接取 value
    │     4. OAuth2 → TokenFetcher：查缓存 → 未命中则加锁二次检查 → 取号 → 写缓存
    │     5. 写认证 Header（token-prefix + 值）
@@ -433,13 +433,13 @@ feign-auth:
 
 | 配置键 | 类型 | 必填 | 含义 |
 |---|---|---|---|
-| `feign-auth.services.<name>.base-url` | String | 匹配所必需 | 服务基础 URL；Feign target 的 `scheme://host:port` 必须与之一致 |
+| `feign-auth.services.<name>.base-url` | String | 匹配所必需 | 服务基础 URL；有效请求 URL 必须匹配其 `scheme://host:port` 和配置的基础路径 |
 | `feign-auth.services.<name>.auth` | 对象 | OAuth2 / API Key 均必需 | 鉴权配置，见 [5.4](#54-auth-键) |
 
 **`base-url` 规则：**
 
 - 比较的是 **authority**：`scheme` 与 `host` 忽略大小写，省略端口时补默认端口（`http`→80，`https`→443），因此 `https://api.x.com` 与 `HTTPS://API.X.COM:443` 等价。
-- `base-url` 携带的路径（如 `https://api.x.com/v1`）作为**外层前缀**：请求路径落在其下时先剥离该段，再参与 `path-prefixes` 匹配。该路径段会做斜杠折叠与末尾斜杠清理。
+- `base-url` 携带的路径（如 `https://api.x.com/v1`）限定**匹配范围**：仅 `/v1` 和 `/v1/` 下的路径可使用该服务的凭证。匹配后剥离基础路径，再判断 `path-prefixes` 或兜底。省略路径或写根路径 `/` 则不限制目录。
 - 支持的写法：`https://api.x.com`、`https://api.x.com/v1`、`https://api.x.com/v1/`、`http://localhost:8080`。
 - 不可解析的写法（如缺少协议名的 `api.x.com`）**永远匹配不上**，请求期以 `no service config matched` 失败。
 - 服务名建议只使用字母、数字、短横线（Map 键名）。
@@ -758,9 +758,9 @@ feign-auth:
    - scheme / host 忽略大小写；
    - 省略端口补默认端口（`http`→80，`https`→443）；
    - 路径不参与这一步比较。
-2. **剥掉 `base-url` 的路径前缀**——若配置的 `base-url` 带路径（`https://api.x.com/v1`），请求路径以 `/v1` 开头时先剥掉它，再用剩余路径匹配 `path-prefixes`。请求路径恰好等于该前缀时，剩余路径按 `/` 处理。
-3. **最长前缀优先**——在 authority 相同的候选中，计算每个服务/Client 的 `path-prefixes` 命中长度，取最长者。
-4. **兜底**——没有任何前缀命中时使用兜底配置：
+2. **按 `base-url` 的路径过滤**——配置为 `https://api.x.com/v1` 的服务只接收 `/v1` 和 `/v1/` 下的请求，不匹配 `/v10` 或其他目录。进入范围后剥掉 `/v1` 再比较前缀，恰好等于 `/v1` 时剩余路径按 `/` 处理。
+3. **最长前缀优先**——只在通过上述过滤的候选中计算 `path-prefixes` 命中长度，取最长者。
+4. **兜底**——没有任何前缀命中时，在通过过滤的兜底服务中选基础路径最具体的一个。无路径或根路径 `/` 的配置覆盖同一 authority 的所有路径。兜底条件：
    - API Key：`auth.path-prefixes` 为空；
    - OAuth2：`clients` 中存在未配置 `path-prefixes` 的 Client。
 
@@ -774,7 +774,7 @@ Feign 方法传入动态 `URI` 或前置拦截器改写目标时，按改写后�
 |---|---|
 | 命中长度相同且来自不同服务 | 抛 `Multiple services matched requestPath=... for baseUrl=...` |
 | 同一服务内命中长度相同且来自不同 Client | 抛 `Multiple OAuth2 clients matched requestPath=... for service=...` |
-| 同一 base-url 下有多个兜底 | 抛 `Multiple fallback services configured for baseUrl=...` |
+| 最具体的兜底作用域内有多个兜底（归一化后的 authority 和基础路径相同） | 抛 `Multiple fallback services configured for baseUrl=...` |
 
 ### 7.2 服务级路由
 
@@ -800,9 +800,9 @@ feign-auth:
         clients: [{ id: user-client, secret: user-secret }]
 ```
 
-target 分别是 `.../v1/orders` 与 `.../v1/users`；匹配时先剥掉配置的路径段，再做前缀/兜底判定。
+target 分别是 `.../v1/orders` 与 `.../v1/users`；两个目录的凭证各自在自己的范围内兜底。旧配置若依赖目录外复用凭证，请为目标目录单独配置服务；仅当凭证确实适用于该 authority 下的所有路径时，才配置无路径或根路径的兜底。
 
-> **拆服务还是拆 Client？** 同一个服务下不同请求路径需要不同 token 时，用**客户端级路由**（[7.3](#73-客户端级路由)）更合适；只有需要不同 `token-url`、不同 `token-header` 等整体配置差异时才拆成多个服务。注意同一 base-url 只能有一个兜底。
+> **拆服务还是拆 Client？** 同一个服务下不同请求路径需要不同 token 时，用**客户端级路由**（[7.3](#73-客户端级路由)）更合适；只有需要不同 `token-url`、不同 `token-header` 等整体配置差异时才拆成多个服务。同一归一化作用域不要重复设置兜底。
 
 ### 7.3 客户端级路由
 
@@ -849,14 +849,16 @@ feign-auth:
 
 **例外：**`auth.path-prefixes` 与 `clients[].path-prefixes` 里的前缀本身只做 `normalizePath`（补 `/`、去查询串），**不折叠 `//`**——把前缀写成 `/api//measure` 匹配不上已折叠的请求路径。
 
+匹配不对路径做 URL 解码。为避免不同 HTTP 客户端或网关对路径结构的解释不一致，非根目录的服务不匹配含点段、反斜杠或分号的请求路径；对应的百分号编码也不参与这类服务的匹配，包括编码的 `/`。
+
 ### 7.5 未匹配与非法配置
 
 | 情况 | 行为 |
 |---|---|
-| 没有任何服务的 authority 匹配 | `fail-on-no-match=true` 抛异常；`false` 记 WARN 后放行 |
-| authority 匹配但**所有**候选的 `auth` 缺失或 `auth.type` 非法 | 始终抛异常，并在消息里列出所有非法服务 |
-| authority 匹配但**部分**候选 `auth` 非法 | 非法项被跳过，其余正常参与匹配（不报错） |
-| authority 匹配但没有任何前缀/兜底命中 | 视同「未匹配」，按 `fail-on-no-match` 处理 |
+| 没有服务同时匹配 authority 和基础路径 | `fail-on-no-match=true` 抛异常；`false` 记 WARN 后不注入鉴权头并放行 |
+| 匹配范围内**所有**候选的 `auth` 缺失或 `auth.type` 非法 | 始终抛异常，并在消息里列出所有非法服务 |
+| 匹配范围内**部分**候选 `auth` 非法 | 非法项被跳过，其余正常参与匹配（不报错） |
+| 匹配范围内没有任何前缀/兜底命中 | 视同「未匹配」，按 `fail-on-no-match` 处理 |
 
 > **服务发现场景**：`@FeignClient` 用 `name` 走负载均衡、没有 `url` 时，target 可能是 `http://服务名`，与配置的 `https://真实域名` authority 不同，通常匹配不上。需要显式配置 `url = "${feign-auth.services.<name>.base-url}"`；或在迁移期临时放开 `fail-on-no-match`（但那样请求不带鉴权）。
 
@@ -1424,12 +1426,12 @@ feign-auth:
             secret: partner-secret
 ```
 
-两种认证类型的服务是**同一组候选**，一起按「最长前缀 → 兜底」竞争。上面 OAuth2 服务靠「无前缀的默认凭证」成为兜底项，API Key 服务靠 `/public` 前缀参与竞争，两者不冲突。但如果 API Key 服务也没有 `path-prefixes`，同一 host 就会出现两个兜底，直接抛 `Multiple fallback services configured for baseUrl=...`。因此**同一 host 只能有一个兜底**。
+两种认证类型的服务是**同一组候选**，一起按「最长前缀 → 兜底」竞争。上面 OAuth2 服务靠「无前缀的默认凭证」成为兜底项，API Key 服务靠 `/public` 前缀参与竞争，两者不冲突。但如果 API Key 服务也没有 `path-prefixes`，同一作用域就会出现两个兜底，抛 `Multiple fallback services configured for baseUrl=...`。同一 host 的不同基础目录可以分别配置兜底。
 
 **同一服务不同接口用不同 Header 名**：`token-header` 是服务级配置，同一服务下所有请求共用。若确实需要同一 token 写入不同 Header：
 
 - 用 `HeaderCustomizer` 在业务请求上补一个副本头（例如同时写 `x-token` 与 `X-Auth-Token`）；
-- 或拆成两个服务配置：同一 base-url、**各自带路径前缀的 Client 且都不设默认 Client**，两组前缀互不重叠。注意不要给两边都配默认 Client（同一 host 只能有一个兜底）。
+- 或拆成两个服务配置：同一 base-url、**各自带路径前缀的 Client 且都不设默认 Client**，两组前缀互不重叠。注意不要给同一作用域的两边都配默认 Client。
 
 ### 11.3 部署形态
 
@@ -1596,7 +1598,7 @@ GET feign-auth:token:<服务名>:<clientId>
 
 | 消息 | 原因 | 处理 |
 |---|---|---|
-| `FeignAuth: no service config matched for baseUrl=..., path=...` | target 与所有 `base-url` 的 scheme/host/port 不一致；或请求路径没命中任何前缀且无兜底 | 核对 `base-url` 与 `@FeignClient(url)`；确认前缀/兜底配置 |
+| `FeignAuth: no service config matched for baseUrl=..., path=...` | 有效请求地址或路径不在任何服务范围内；或范围内无前缀/兜底命中 | 核对协议、主机、端口、基础路径和前缀/兜底配置 |
 | 消息后半段 `configured services: [name -> url]` | 同上 | 用清单快速对比拼写、端口、协议 |
 | `... have invalid auth config: <name> (unsupported auth.type '...')` | `auth.type` 拼错或未配置 | 改为 `oauth2` / `api-key` |
 | `... (auth config is missing, expected auth.type 'oauth2' or 'api-key')` | 服务下缺 `auth` | 补 `auth` 块 |
@@ -1610,7 +1612,7 @@ GET feign-auth:token:<服务名>:<clientId>
 | `Multiple OAuth2 clients matched requestPath=...` | 两个 Client 前缀长度相同且都命中 | 消除歧义 |
 | `Multiple default OAuth2 clients configured for service: <name>` | 两个 Client 都没配前缀 | 只留一个默认 Client |
 | `Multiple services matched requestPath=... for baseUrl=...` | 同 host 下两个服务前缀等长命中 | 调整前缀 |
-| `Multiple fallback services configured for baseUrl=...` | 同 host 下多个兜底服务 | 只留一个 |
+| `Multiple fallback services configured for baseUrl=...` | 最具体的作用域内有多个兜底服务 | 同一作用域只留一个 |
 | `API key value is required for service: <name>` | `type: api-key` 但 `value` 为空 | 补 `value` |
 | `FeignAuth: invalid configuration feign-auth.cache.provider=..., must be either 'local' or 'redis'` | provider 拼错/空 | 改为合法值 |
 | `FeignAuth: invalid configuration feign-auth.http.*` | 超时/池大小越界 | 见 [5.8](#58-http) |
@@ -1753,7 +1755,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 5. **改写请求地址必须发生在鉴权拦截之前**：使用动态 `URI` 参数，或确保改写目标的拦截器先执行。支持排序的 Spring Cloud OpenFeign 版本可将改写用的 Bean 拦截器排在本 Starter 的 `Ordered.LOWEST_PRECEDENCE` 之前；不支持排序时优先使用动态 `URI`。
    `HeaderCustomizer` 改写目标会被拒绝。鉴权之后执行的其他拦截器或底层 `Client` 的目标改写、重定向不在此检查范围内，请勿在这些阶段跨目标转发鉴权头。
 6. **`path-prefixes` 中的 `//` 不会被折叠**，而请求路径会被折叠；前缀里不要写连续斜杠。
-7. **同一 host 只能有一个兜底**（API Key 无前缀 / OAuth2 有默认凭证），否则报冲突。
+7. **同一归一化作用域只能有一个兜底**（API Key 无前缀 / OAuth2 有默认凭证）。不同基础目录可以分别设置；有重叠时取最具体的目录。
 8. **`expired-token-statuses` 一旦配置就完全替换默认值**，不会与 `[401, 421, 423]` 合并。
 9. **本地缓存是懒清理**：过期条目在被访问时才删除；不访问就不会释放（无后台线程）。
 10. **Redis 缓存存令牌明文**，需按敏感数据管理。

@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * {@link ServiceMatcher} 的表征测试：匹配优先级、fallback 选择与异常文案在单趟匹配重写前后必须逐字一致。
+ * {@link ServiceMatcher} 的路径作用域、匹配优先级、兜底选择与异常处理测试。
  */
 class ServiceMatcherTest {
 
@@ -92,7 +92,7 @@ class ServiceMatcherTest {
 
 	@Test
 	void validServiceStillWinsWhenAnotherServiceOnTheSameAuthorityHasInvalidAuth() {
-		// 非法配置只在「该 authority 下一个合法服务都没有」时才报错，此语义必须保留
+		// 非法配置只在「匹配范围内一个合法服务都没有」时才报错
 		ServiceMatcher matcher = new ServiceMatcher(properties(
 				service("order", "https://api.example.com", "api-key", "/api/orders"),
 				service("broken", "https://api.example.com", "apikey", "/api/accounts")));
@@ -101,11 +101,80 @@ class ServiceMatcherTest {
 	}
 
 	@Test
-	void configuredBaseUrlPathIsStrippedBeforePrefixMatching() {
+	void configuredBaseUrlPathScopesExplicitPrefixes() {
 		ServiceMatcher matcher = new ServiceMatcher(properties(
-				service("order", "https://api.example.com/api/v1", "api-key", "/orders")));
+				service("order", "https://api.example.com/api/v1", "api-key", "/orders", "/api/v10/orders")));
 
 		assertThat(matcher.match("https://api.example.com", "/api/v1/orders/1").getServiceName()).isEqualTo("order");
+		assertThat(matcher.match("https://api.example.com", "/orders/1")).isNull();
+		assertThat(matcher.match("https://api.example.com", "/api/v10/orders/1")).isNull();
+	}
+
+	@Test
+	void fallbackServicesAreLimitedToTheirBasePaths() {
+		String baseUrl = "https://api.example.com";
+		Map.Entry<String, FeignAuthProperties.Service> users = service("users", baseUrl + "/v1/users", "oauth2");
+		users.getValue().getAuth().setClients(Collections.singletonList(client("default-user")));
+		ServiceMatcher matcher = new ServiceMatcher(properties(
+				service("orders", baseUrl + "/v1/orders/", "api-key"), users));
+
+		assertThat(matcher.match(baseUrl, "/v1/orders").getServiceName()).isEqualTo("orders");
+		assertThat(matcher.match(baseUrl, "/v1/orders/1").getServiceName()).isEqualTo("orders");
+		assertThat(matcher.match(baseUrl, "/v1/users/1").getServiceName()).isEqualTo("users");
+		assertThat(matcher.match(baseUrl, "/v1/orders-archive/1")).isNull();
+		assertThat(matcher.match(baseUrl, "/v2/orders/1")).isNull();
+	}
+
+	@Test
+	void deepestFallbackWinsButDoesNotOverrideExplicitPrefixes() {
+		String baseUrl = "https://api.example.com";
+		ServiceMatcher matcher = new ServiceMatcher(properties(
+				service("orders", baseUrl + "/v1/orders", "api-key"),
+				service("root", baseUrl + "/", "api-key"),
+				service("v1", baseUrl + "/v1", "api-key"),
+				service("summary", baseUrl, "api-key", "/v1/orders/summary")));
+
+		assertThat(matcher.match(baseUrl, "/v1/orders/1").getServiceName()).isEqualTo("orders");
+		assertThat(matcher.match(baseUrl, "/v1/users/1").getServiceName()).isEqualTo("v1");
+		assertThat(matcher.match(baseUrl, "/v2/orders/1").getServiceName()).isEqualTo("root");
+		assertThat(matcher.match(baseUrl, "/v1/orders/summary").getServiceName()).isEqualTo("summary");
+	}
+
+	@Test
+	void fallbackConflictIsReportedOnlyAtTheMostSpecificBasePath() {
+		String baseUrl = "https://api.example.com";
+		ServiceMatcher matcher = new ServiceMatcher(properties(
+				service("default-a", baseUrl + "/api/v1/", "api-key"),
+				service("default-b", "HTTPS://API.EXAMPLE.COM:443/api//v1", "api-key"),
+				service("orders", baseUrl + "/api/v1/orders", "api-key")));
+
+		assertThatThrownBy(() -> matcher.match(baseUrl, "/api/v1/other"))
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessage("Multiple fallback services configured for baseUrl=" + baseUrl);
+		assertThat(matcher.match(baseUrl, "/api/v1/orders/1").getServiceName()).isEqualTo("orders");
+	}
+
+	@Test
+	void invalidAuthIsReportedOnlyWithinItsBasePath() {
+		String baseUrl = "https://api.example.com";
+		ServiceMatcher matcher = new ServiceMatcher(properties(service("broken", baseUrl + "/v1", null)));
+
+		assertThat(matcher.match(baseUrl, "/v2/orders/1")).isNull();
+		assertThatThrownBy(() -> matcher.match(baseUrl, "/v1/orders/1"))
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("broken (auth config is missing");
+	}
+
+	@Test
+	void ambiguousPathsDoNotSelectScopedCredentials() {
+		String baseUrl = "https://api.example.com";
+		ServiceMatcher matcher = new ServiceMatcher(properties(service("order", baseUrl + "/v1", "api-key")));
+
+		assertThat(matcher.match(baseUrl, "/v1/orders/./1")).isNull();
+		assertThat(matcher.match(baseUrl, "/v1/orders/%2E")).isNull();
+		assertThat(matcher.match(baseUrl, "/v1/orders/item%2F123")).isNull();
+		assertThat(matcher.match(baseUrl, "/v1/orders;view=compact")).isNull();
+		assertThat(matcher.match(baseUrl, "/v1/orders/1.0%20beta").getServiceName()).isEqualTo("order");
 	}
 
 	@Test

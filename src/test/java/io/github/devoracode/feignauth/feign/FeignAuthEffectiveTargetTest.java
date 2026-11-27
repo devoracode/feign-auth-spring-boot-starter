@@ -78,6 +78,44 @@ class FeignAuthEffectiveTargetTest {
     }
 
     @Test
+    void sameAuthorityRequestOutsideTheBasePathIsNotSentByDefault() {
+        FeignAuthProperties properties = catalogProperties();
+        properties.getServices().get("catalog").setBaseUrl(CATALOG_URL + "/v1");
+        Client transport = mock(Client.class);
+        Orders orders = Feign.builder()
+            .requestInterceptor(interceptor(properties, new HeaderManager()))
+            .client(transport)
+            .target(Orders.class, CATALOG_URL + "/v1");
+
+        assertThatThrownBy(() -> orders.listAt(URI.create(CATALOG_URL + "/v2")))
+            .isInstanceOf(FeignAuthConfigurationException.class)
+            .hasMessageContaining("path=/v2/orders");
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    void allowingUnmatchedRequestsDoesNotSendScopedCredentialsOutsideTheBasePath() {
+        FeignAuthProperties properties = catalogProperties();
+        properties.getServices().get("catalog").setBaseUrl(CATALOG_URL + "/v1");
+        properties.setFailOnNoMatch(false);
+        List<Request> requests = new ArrayList<>();
+        Orders orders = Feign.builder()
+            .requestInterceptor(interceptor(properties, new HeaderManager()))
+            .client((request, options) -> {
+                requests.add(request);
+                return response(request, 200);
+            })
+            .target(Orders.class, CATALOG_URL + "/v1");
+
+        assertThat(orders.list()).isEqualTo("ok");
+        assertThat(orders.listAt(URI.create(CATALOG_URL + "/v2"))).isEqualTo("ok");
+        assertThat(requests).extracting(Request::url)
+            .containsExactly(CATALOG_URL + "/v1/orders", CATALOG_URL + "/v2/orders");
+        assertThat(requests.get(0).headers().get("X-Catalog-Key")).containsExactly("catalog-test-key");
+        assertThat(requests.get(1).headers()).doesNotContainKey("X-Catalog-Key");
+    }
+
+    @Test
     void oauth2ExpiryRetryUsesTheSameRouteAndOnlyTheRefreshedToken() {
         FeignAuthProperties.Client credentials = new FeignAuthProperties.Client();
         credentials.setPathPrefixes(Collections.singletonList("/gateway/orders"));

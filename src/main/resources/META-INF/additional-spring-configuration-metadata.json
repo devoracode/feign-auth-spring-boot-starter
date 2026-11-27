@@ -30,7 +30,7 @@
     {
       "name": "feign-auth.services.*.base-url",
       "type": "java.lang.String",
-      "description": "Base URL used by the Feign client and matched by the auth interceptor."
+      "description": "Base URL whose scheme, host, port, and optional base path scope the use of this service's credentials."
     },
     {
       "name": "feign-auth.services.*.auth.type",
