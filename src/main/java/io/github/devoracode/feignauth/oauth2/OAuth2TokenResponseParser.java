@@ -202,14 +202,14 @@ public class OAuth2TokenResponseParser {
 	private static String extractAccessToken(JsonNode root, String tokenField) {
 		if (StringUtils.isNotBlank(tokenField)) {
 			String token = resolveTokenByPath(root, tokenField.trim());
-			if (StringUtils.isBlank(token)) {
+			if (token == null) {
 				throw new FeignAuthTokenException(
 						"Token field '" + tokenField + "' not found or blank in response");
 			}
 			return token;
 		}
-		String token = firstText(root, "access_token", "accessToken", "token");
-		if (StringUtils.isBlank(token)) {
+		String token = firstTokenValue(root, "access_token", "accessToken", "token");
+		if (token == null) {
 			throw new FeignAuthTokenException("Token field not found in response");
 		}
 		return token;
@@ -224,22 +224,23 @@ public class OAuth2TokenResponseParser {
 			}
 			node = node.get(segment);
 		}
-		if (node == null || !node.isValueNode()) {
-			return null;
-		}
-		String value = node.asText();
-		return StringUtils.isNotBlank(value) ? value : null;
+		return accessTokenValue(node);
 	}
 
-	private static String firstText(JsonNode root, String... fieldNames) {
+	private static String firstTokenValue(JsonNode root, String... fieldNames) {
 		return Arrays.stream(fieldNames)
 				.map(root::get)
+				.map(OAuth2TokenResponseParser::accessTokenValue)
 				.filter(Objects::nonNull)
-				.filter(JsonNode::isValueNode)
-				.map(JsonNode::asText)
-				.filter(StringUtils::isNotBlank)
 				.findFirst()
 				.orElse(null);
+	}
+
+	private static String accessTokenValue(JsonNode node) {
+		if (node == null || (!node.isTextual() && !node.isNumber())) {
+			return null;
+		}
+		return textValue(node);
 	}
 
 }

@@ -679,14 +679,14 @@ POST 取号的请求体编码由 `token-request-headers` 中的 `Content-Type` �
 
 **Token 字段**
 
-- 未配置 `token-field`：依次尝试 `access_token` → `accessToken` → `token`，都取不到则报 `Token field not found in response`。
+- 两种提取方式都只接受非空白字符串或数字（转为字符串）。JSON `null`、布尔值、对象和数组均不是有效令牌。
+- 未配置 `token-field`：依次尝试 `access_token` → `accessToken` → `token`，跳过缺失或无效的值；都没有有效值时，报 `Token field not found in response`。
 - 配置了 `token-field`：按点分路径逐段下钻，如 `data.accessToken`。
   - 路径**没有**层数上限（与 `expires_in` 的三层搜索不同）。
-  - 中间段是标量/数组、叶节点缺失/是对象/是空白串时，统一报 `Token field '<配置原值>' not found or blank in response`。
+  - 路径未命中（包括中间段不是对象）或叶值无效时，统一报 `Token field '<配置原值>' not found or blank in response`。
   - `data[0].token` 这类数组下标写法不支持。
   - 查找时会 `trim()`，但异常文案保留配置原值。
-  - 显式配置了 `token-field` 却没命中时**不会**回退到默认字段，避免静默拿到另一个令牌。
-  - 叶节点是数字时按文本取用；叶节点是 `null` 或布尔值时的行为未做约定。
+  - 显式路径缺失或无效时**不会**回退到默认字段，避免静默拿到另一个令牌。
 
 **过期时间**
 
@@ -1625,8 +1625,8 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `Token request failed: 400, error=invalid_request...` | 请求形态不对 | 确认 Content-Type 与请求体编码一致 |
 | `Token request failed: null` | `token-url` 不是可用的 HTTP(S) 绝对地址（缺协议名或用了 `ftp://` 等非 HTTP 协议） | 补 `https://` |
 | `Invalid token-url: <原值>` | `token-url` 首段含冒号但缺协议名（如 `127.0.0.1:8080/token`），URI 解析失败 | 补 `https://` |
-| `Token field '...' not found or blank in response` | `token-field` 路径不匹配 | 对照实际响应体 |
-| `Token field not found in response` | 响应里既没有 `access_token` 也没有 `accessToken` / `token` | 对照实际响应体 |
+| `Token field '...' not found or blank in response` | `token-field` 路径未命中或字段值无效 | 确认路径指向非空白字符串或数字 |
+| `Token field not found in response` | `access_token`、`accessToken`、`token` 均缺失或无效 | 确认至少一个默认字段包含非空白字符串或数字，或配置正确的 `token-field` |
 | `Token response exceeds 65536 bytes...` | 2xx 响应体超过 64 KiB | 检查 IdP 是否返回异常内容 |
 | `Serialize token request failed` | 取号请求体序列化失败 | 检查 `ObjectMapper` 与字段值 |
 | `Invalid Content-Type in token-request-headers: '...'` | Content-Type 无法解析 | 修正值 |
@@ -1763,7 +1763,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 9. **本地缓存是懒清理**：过期条目在被访问时才删除；不访问就不会释放（无后台线程）。
 10. **Redis 缓存存令牌明文**，需按敏感数据管理。
 11. **服务发现（负载均衡名）通常无法匹配**：匹配依赖 target 的真实 scheme/host/port，请显式给 `url` 或接受 `fail-on-no-match` 的放行语义。
-12. **`token-field` 对数组下标、`null`/布尔叶节点没有约定**：不建议依赖这类响应结构。
+12. **`token-field` 只支持对象键路径**，不支持数组下标。
 13. **`@FeignClient` 的 `name` 与配置中的服务名无绑定**：服务名只用于配置引用、缓存键、日志与定制器。
 14. **2.0.0 的兼容范围**：Spring Boot 2.2.x ~ 2.7.x；更高版本不在当前验证范围内。
 

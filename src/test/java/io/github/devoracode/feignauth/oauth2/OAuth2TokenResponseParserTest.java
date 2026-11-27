@@ -3,6 +3,8 @@ package io.github.devoracode.feignauth.oauth2;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -167,10 +169,11 @@ class OAuth2TokenResponseParserTest {
 		assertThat(accessToken.getAccessToken()).isEqualTo("token-value");
 	}
 
-	@Test
-	void explicitTokenFieldMissNeverFallsBackToDefaultFields() {
+	@ParameterizedTest
+	@ValueSource(strings = {"\"   \"", "null", "true", "false"})
+	void invalidExplicitTokenFieldNeverFallsBackToDefaultFields(String invalidValue) {
 		// 配了 token-field 却没命中就报错，退回默认字段会静默拿到另一个令牌
-		String body = "{\"access_token\":\"other-token\",\"data\":{\"token\":\"   \"}}";
+		String body = "{\"access_token\":\"other-token\",\"data\":{\"token\":" + invalidValue + "}}";
 
 		assertThatThrownBy(() -> this.parser.parse(200, body, 60L, "data.token", 3600L))
 				.isInstanceOf(FeignAuthTokenException.class)
@@ -192,7 +195,7 @@ class OAuth2TokenResponseParserTest {
 	}
 
 	@Test
-	void tokenFieldLeafMustBePresentValueNode() {
+	void tokenFieldRejectsMissingAndObjectLeaves() {
 		// 缺叶与叶是对象都归为同一条文案；「叶是空白串」那一半在上一条用例里已覆盖
 		assertThatThrownBy(() -> this.parser.parse(200, "{\"data\":{\"other\":\"t\"}}", 60L, "data.token", 3600L))
 				.isInstanceOf(FeignAuthTokenException.class)
@@ -220,10 +223,34 @@ class OAuth2TokenResponseParserTest {
 				.hasMessage("Token field 'token' not found or blank in response");
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = {"null", "true", "false"})
+	void defaultTokenFieldsSkipNullAndBooleanValues(String invalidValue) {
+		String body = "{\"access_token\":" + invalidValue + ",\"accessToken\":\"second-token\",\"token\":\"third-token\"}";
+
+		assertThat(this.parser.parse(200, body, 60L, null, null).getAccessToken()).isEqualTo("second-token");
+	}
+
 	@Test
-	void defaultTokenFieldFailureKeepsItsOwnMessage() {
+	void defaultTokenFieldsAcceptNumericTokenBeforeLaterAliases() {
+		String body = "{\"access_token\":123456,\"accessToken\":\"other-token\"}";
+
+		assertThat(this.parser.parse(200, body, 60L, null, null).getAccessToken()).isEqualTo("123456");
+	}
+
+	@Test
+	void tokenFieldsKeepQuotedValuesThatLookLikeJsonLiterals() {
+		String body = "{\"access_token\":null,\"accessToken\":false,\"token\":\"true\",\"data\":{\"token\":\"false\"}}";
+
+		assertThat(this.parser.parse(200, body, 60L, null, null).getAccessToken()).isEqualTo("true");
+		assertThat(this.parser.parse(200, body, 60L, "data.token", null).getAccessToken()).isEqualTo("false");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"{}", "{\"access_token\":null,\"accessToken\":true,\"token\":false}"})
+	void defaultTokenFieldFailureKeepsItsOwnMessage(String body) {
 		// 未配 token-field 时的失败文案不带字段名，与点分路径那条区分开
-		assertThatThrownBy(() -> this.parser.parse(200, "{}", 60L, null, 3600L))
+		assertThatThrownBy(() -> this.parser.parse(200, body, 60L, null, 3600L))
 				.isInstanceOf(FeignAuthTokenException.class)
 				.hasMessage("Token field not found in response");
 	}

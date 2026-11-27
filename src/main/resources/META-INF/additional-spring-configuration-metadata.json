@@ -96,7 +96,7 @@
     {
       "name": "feign-auth.services.*.auth.token-field",
       "type": "java.lang.String",
-      "description": "Dot-separated JSON path to extract the access token from the token response, e.g. data.accessToken. When blank, the built-in auto-detection (access_token / accessToken / token) is used."
+      "description": "Dot-separated JSON path to extract the access token, e.g. data.accessToken. Only non-blank strings and numbers (converted to text) are accepted. If this setting is blank, the first valid value in access_token, accessToken, or token is used. An invalid explicit path or value never falls back to these fields."
     },
     {
       "name": "feign-auth.services.*.auth.token-expires-in-seconds",

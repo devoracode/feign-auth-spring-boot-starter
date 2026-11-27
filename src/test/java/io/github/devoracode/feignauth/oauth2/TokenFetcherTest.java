@@ -9,16 +9,26 @@ import io.github.devoracode.feignauth.oauth2.lock.LocalLockProvider;
 import io.github.devoracode.feignauth.oauth2.lock.LockProvider;
 import io.github.devoracode.feignauth.oauth2.store.LocalTokenStore;
 import io.github.devoracode.feignauth.oauth2.store.TokenStore;
+import org.apache.http.HttpVersion;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpUriRequest;
+import org.apache.http.entity.ContentType;
+import org.apache.http.entity.StringEntity;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.message.BasicStatusLine;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.RedisConnectionFailureException;
 
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -133,6 +143,31 @@ class TokenFetcherTest {
 		assertThat(tokenFetcher.invalidateToken("svc", "/api/x")).isTrue();
 		assertThat(tokenFetcher.invalidateToken("svc", "/api/x")).isFalse();
 		verify(tokenStore, times(1)).remove("svc:c1");
+	}
+
+	@Test
+	void doesNotCacheResponseWithoutAValidToken() throws IOException {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.setServices(services(oauth2Service(client("c1"))));
+		TokenStore tokenStore = mock(TokenStore.class);
+		CloseableHttpClient transport = mock(CloseableHttpClient.class);
+		CloseableHttpResponse response = mock(CloseableHttpResponse.class);
+		String body = "{\"access_token\":null,\"accessToken\":true,\"token\":false}";
+		when(transport.execute(any(HttpUriRequest.class))).thenReturn(response);
+		when(response.getStatusLine()).thenReturn(new BasicStatusLine(HttpVersion.HTTP_1_1, 200, "OK"));
+		when(response.getEntity()).thenReturn(new StringEntity(body, ContentType.APPLICATION_JSON));
+		ObjectMapper objectMapper = new ObjectMapper();
+
+		try (OAuth2TokenRequestClient tokenClient = new OAuth2TokenRequestClient(
+				new OAuth2TokenResponseParser(objectMapper), new HeaderManager(), objectMapper, transport)) {
+			TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenClient,
+					tokenStore, new LocalLockProvider());
+
+			assertThatThrownBy(() -> tokenFetcher.getToken("svc", "/api/x"))
+					.isInstanceOf(FeignAuthTokenException.class)
+					.hasMessage("Token field not found in response");
+			verify(tokenStore, never()).put(any(), any());
+		}
 	}
 
 	private static TokenFetcher createTokenFetcher(FeignAuthProperties properties) {
