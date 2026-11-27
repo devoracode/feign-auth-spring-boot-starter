@@ -148,7 +148,7 @@ Feign 业务请求
 |---|---|---|
 | Java | 8+ | starter 以 `source/target 1.8` 编译 |
 | Spring Boot | 2.2.x ~ 2.7.x | 依赖管理基线 2.2.5；自动配置同时注册 `spring.factories`（≤2.6）与 `AutoConfiguration.imports`（2.7+） |
-| OpenFeign | 使用方自行引入 | 建议 `spring-cloud-starter-openfeign`（feign-core 10.x）。starter 对 `feign-core` 是 `optional`，**不传递** |
+| OpenFeign | 使用方自行引入 | 建议通过对应的 Spring Cloud BOM 引入 `spring-cloud-starter-openfeign`。starter 对 `feign-core` 是 `optional`，**不传递** |
 | Apache HttpClient 4.x | starter 传递引入 | 仅用于 OAuth2 取号，不需要你声明 |
 | Spring Data Redis | 仅 `provider: redis` 时需要 | 对 `spring-boot-starter-data-redis` 是 `optional`，**不传递** |
 
@@ -198,7 +198,13 @@ implementation 'org.springframework.boot:spring-boot-starter-data-redis'
 | 2.4.x、2.5.x | `2020.0.x` | 3.0.x |
 | 2.6.x、2.7.x | `2021.0.x` | 3.1.x |
 
-> 本 starter 在 Spring Boot 2.2.5 + feign-core 10.7.4 上开发与验证。用更高版本时，先确认你自己的 Feign 接口能正常调通，再接本 starter。
+> Maven 默认使用 Spring Boot 2.2.5.RELEASE + feign-core 10.7.4。CI 在 JDK 8 和 17 上分别验证这组基线与 Spring Boot 2.7.18 + feign-core 11.10，两组都运行真实 HTTP 和 Redis 的取号、鉴权及重试集成测试。
+
+本地 `mvn test` 默认不需要 Redis。若要运行这条集成测试，先在 `127.0.0.1` 启动独立的测试 Redis，再指定端口（示例为 `16399`）。测试只清理本次运行创建的键。
+
+```bash
+mvn test "-Dtest=FeignRedisIntegrationTest" "-Dfeign-auth.test.redis-port=16399"
+```
 
 ### 3.3 确认依赖真的进来了
 

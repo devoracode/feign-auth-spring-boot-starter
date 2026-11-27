@@ -15,12 +15,27 @@ concurrency:
 
 jobs:
   test:
-    name: tests (JDK ${{ matrix.java }})
+    name: tests (JDK ${{ matrix.java }}, Boot ${{ matrix.stack.boot }}, Feign ${{ matrix.stack.feign }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         java: ['8', '17']
+        stack:
+          - boot: '2.2.5.RELEASE'
+            feign: '10.7.4'
+          - boot: '2.7.18'
+            feign: '11.10'
+    services:
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}
@@ -36,4 +51,11 @@ jobs:
       # 只跑到 test：maven-gpg-plugin 的 sign-artifacts 绑在 verify 阶段，
       # 跑 verify/package 会要求签名密钥
       - name: Run tests
-        run: mvn --batch-mode --no-transfer-progress clean test
+        env:
+          REDIS_PORT: ${{ job.services.redis.ports[6379] }}
+        run: |
+          : "${REDIS_PORT:?Redis service port is required}"
+          mvn --batch-mode --no-transfer-progress clean test \
+            "-Dspring-boot.version=${{ matrix.stack.boot }}" \
+            "-Dfeign.version=${{ matrix.stack.feign }}" \
+            "-Dfeign-auth.test.redis-port=$REDIS_PORT"
