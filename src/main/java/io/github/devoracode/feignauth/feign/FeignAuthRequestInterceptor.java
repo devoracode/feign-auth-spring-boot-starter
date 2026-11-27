@@ -2,19 +2,25 @@ package io.github.devoracode.feignauth.feign;
 
 import feign.RequestInterceptor;
 import feign.RequestTemplate;
+import feign.template.UriUtils;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import io.github.devoracode.feignauth.support.AuthType;
-import io.github.devoracode.feignauth.support.PathUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import org.springframework.core.Ordered;
 import org.springframework.util.Assert;
 
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -24,7 +30,7 @@ import java.util.stream.Collectors;
  * @author Wenjie Liu
  * @since 1.0.0
  */
-public class FeignAuthRequestInterceptor implements RequestInterceptor {
+public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered {
 
     private static final Log logger = LogFactory.getLog(FeignAuthRequestInterceptor.class);
 
@@ -39,6 +45,8 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor {
     // 未匹配到服务时每个请求都会走到这里（fail-on-no-match=false 是使用方的显式选择），同一 baseUrl 只提醒一次
     private final WarnThrottle noMatchWarnings = new WarnThrottle();
 
+    private final Map<RequestTemplate, Set<String>> injectedHeaders = Collections.synchronizedMap(new WeakHashMap<>());
+
     public FeignAuthRequestInterceptor(ServiceMatcher serviceMatcher, TokenFetcher tokenFetcher,
                                        HeaderManager headerManager, FeignAuthProperties properties) {
         Assert.notNull(serviceMatcher, "serviceMatcher must not be null");
@@ -51,29 +59,25 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor {
     }
 
     @Override
+    public int getOrder() {
+        return Ordered.LOWEST_PRECEDENCE;
+    }
+
+    @Override
     public void apply(RequestTemplate template) {
-        if (template == null || template.feignTarget() == null) {
+        if (template == null) {
+            return;
+        }
+        removeInjectedHeaders(template);
+        if (template.feignTarget() == null) {
             return;
         }
 
-        String targetUrl = template.feignTarget().url();
-        String baseUrl;
-        String targetPathPrefix;
-        try {
-            UrlParts urlParts = UrlParts.parse(targetUrl);
-            baseUrl = urlParts.getBaseUrl();
-            targetPathPrefix = StringUtils.stripEnd(urlParts.getRawPath(), "/");
-        } catch (RuntimeException ex) {
-            baseUrl = targetUrl;
-            targetPathPrefix = "";
-        }
-
-        // 必须与 FeignAuthStatusHandler 侧收敛到同一个路径字符串：Feign 自己拼接 target 前缀与
-        // 方法路径时只去掉一个末尾斜杠、也不折叠 //，直接比较会得到两个不同的路径，
-        // 于是 4xx 时匹配不到同一服务，既不驱逐缓存也不重放
-        String methodPath = PathUtils.normalizePath(template.path());
-        String requestPath = PathUtils.normalizeRequestPath(
-            StringUtils.isNotBlank(targetPathPrefix) ? targetPathPrefix + methodPath : methodPath);
+        String templatePath = template.path();
+        String defaultUrl = UriUtils.isAbsolute(templatePath) ? null : template.feignTarget().url();
+        UrlParts destination = resolveDestination(template, templatePath, defaultUrl);
+        String baseUrl = destination.getBaseUrl();
+        String requestPath = destination.getRequestPath();
 
         ResolvedService resolved = this.serviceMatcher.match(baseUrl, requestPath);
         if (resolved == null) {
@@ -81,7 +85,7 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor {
                 throw new FeignAuthConfigurationException(
                     "FeignAuth: no service config matched for baseUrl=" + baseUrl + ", path=" + requestPath
                         + "; configured services: " + describeConfiguredServices()
-                        + "; the Feign target URL must point to the same scheme/host/port as"
+                        + "; the effective Feign request URL must point to the same scheme/host/port as"
                         + " feign-auth.services.<name>.base-url (default ports 80/443 are normalized, a base-url path is"
                         + " treated as an outer prefix for path matching)"
                         + "; set feign-auth.fail-on-no-match=false to send unmatched requests without auth headers");
@@ -106,18 +110,61 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor {
 
         // 认证类型只解析一次：isApiKey()/isOAuth2() 各自都要重扫一遍枚举，而本方法每个请求都会执行
         AuthType authType = AuthType.from(auth.getType());
+        String authHeader;
         if (authType == AuthType.API_KEY) {
-            applyApiKey(template, resolved, auth, requestPath);
+            authHeader = applyApiKey(template, resolved, auth, requestPath);
         } else if (authType == AuthType.OAUTH2) {
-            applyOAuth2(template, resolved, auth, requestPath);
+            authHeader = applyOAuth2(template, resolved, auth, requestPath);
         } else {
             throw new FeignAuthConfigurationException("FeignAuth: service '" + resolved.getServiceName()
                 + "' has unsupported auth.type '" + auth.getType()
                 + "', expected 'oauth2' or 'api-key'");
         }
 
-        this.headerManager.applyRequestHeaders(
-            resolved.getServiceName(), resolved.getService(), requestPath, template);
+        applyAndTrackRequestHeaders(template, resolved, requestPath, authHeader);
+        if (!templatePath.equals(template.path())
+            || (defaultUrl != null && (template.feignTarget() == null
+                || !defaultUrl.equals(template.feignTarget().url())))) {
+            removeInjectedHeaders(template);
+            throw new FeignAuthConfigurationException(
+                "FeignAuth: request destination changed during header customization"
+                    + "; set the target before authentication");
+        }
+    }
+
+    private static UrlParts resolveDestination(RequestTemplate template, String templatePath, String defaultUrl) {
+        try {
+            String requestUrl = (defaultUrl == null) ? templatePath
+                : RequestTemplate.from(template).target(defaultUrl).path();
+            return UrlParts.parse(requestUrl);
+        } catch (IllegalArgumentException ex) {
+            throw new FeignAuthConfigurationException("FeignAuth: cannot resolve a valid HTTP(S) request URL");
+        }
+    }
+
+    private void applyAndTrackRequestHeaders(RequestTemplate template, ResolvedService resolved, String requestPath,
+                                             String authHeader) {
+        Map<String, Collection<String>> before = template.headers();
+        Set<String> injected = new HashSet<>();
+        injected.add(authHeader);
+        try {
+            this.headerManager.applyRequestHeaders(
+                resolved.getServiceName(), resolved.getService(), requestPath, template);
+        } finally {
+            template.headers().forEach((name, values) -> {
+                if (!values.equals(before.get(name))) {
+                    injected.add(name);
+                }
+            });
+            this.injectedHeaders.put(template, injected);
+        }
+    }
+
+    private void removeInjectedHeaders(RequestTemplate template) {
+        Set<String> headers = this.injectedHeaders.remove(template);
+        if (headers != null) {
+            headers.forEach(template::removeHeader);
+        }
     }
 
     /**
@@ -131,8 +178,8 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor {
         return this.serviceMatcher.match(baseUrl, requestPath);
     }
 
-    private void applyApiKey(RequestTemplate template, ResolvedService resolved, FeignAuthProperties.Auth auth,
-                             String requestPath) {
+    private String applyApiKey(RequestTemplate template, ResolvedService resolved, FeignAuthProperties.Auth auth,
+                               String requestPath) {
         if (StringUtils.isBlank(auth.getValue())) {
             throw new FeignAuthConfigurationException(
                 "API key value is required for service: " + resolved.getServiceName());
@@ -144,10 +191,11 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor {
             logger.debug("FeignAuth [api-key] service='" + resolved.getServiceName() + "' header='" + headerName
                 + "' path=" + requestPath);
         }
+        return headerName;
     }
 
-    private void applyOAuth2(RequestTemplate template, ResolvedService resolved, FeignAuthProperties.Auth auth,
-                             String requestPath) {
+    private String applyOAuth2(RequestTemplate template, ResolvedService resolved, FeignAuthProperties.Auth auth,
+                               String requestPath) {
         Assert.notNull(this.tokenFetcher, "tokenFetcher must not be null for OAuth2 services");
         String token;
         try {
@@ -167,6 +215,7 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor {
             logger.debug("FeignAuth [oauth2] service='" + resolved.getServiceName() + "' header='" + headerName
                 + "' path=" + requestPath);
         }
+        return headerName;
     }
 
     private static String prefix(FeignAuthProperties.Auth auth) {

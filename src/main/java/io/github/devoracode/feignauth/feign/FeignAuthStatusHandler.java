@@ -10,7 +10,6 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import io.github.devoracode.feignauth.support.AuthType;
-import io.github.devoracode.feignauth.support.PathUtils;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.springframework.util.Assert;
@@ -290,8 +289,7 @@ final class FeignAuthStatusHandler {
 			}
 			try {
 				UrlParts urlParts = UrlParts.parse(request.url());
-				return new ResolvedRequest(urlParts.getBaseUrl(),
-						PathUtils.normalizeRequestPath(urlParts.getRawPath()));
+				return new ResolvedRequest(urlParts.getBaseUrl(), urlParts.getRequestPath());
 			}
 			catch (RuntimeException ex) {
 				// 最终 URL 无法解析（如路径里含未编码的空格/非 ASCII 字面量）时，不能把一次正常的 4xx

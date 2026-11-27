@@ -17,11 +17,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 /**
- * 锁住「正向拼接」与「反向反推」两条路径对同一个 URL 的拆解口径。
+ * 验证请求拦截器和错误处理器对同一个 URL 的拆解口径。
  *
- * <p>拦截器用 {@code feignTarget().url() + template.path()} 拼出请求路径，错误解码器用 Feign
- * 实际发出的最终 URL 反推路径。两者必须得到完全相同的 {@code (baseUrl, requestPath)}，
- * 否则 4xx 时匹配不到同一个服务，既不驱逐缓存也不重放。
+ * <p>请求拦截器优先使用模板中的绝对地址，只有相对路径才用声明的 target 补全。
+ * 两者必须得到完全相同的 {@code (baseUrl, requestPath)}，否则 4xx 时可能找不到待驱逐的令牌。
  *
  * <p>这里刻意不配置任何服务并关闭 {@code fail-on-no-match}：断言的是拆解结果本身，
  * 匹配与驱逐行为由 {@code FeignAuthErrorDecoderTest} 覆盖。
@@ -52,6 +51,12 @@ class RequestUrlConsistencyTest {
 	void targetBasePathWithTrailingSlash() {
 		assertBothSidesAgree("https://api.example.com/v1/", "/api/orders/1",
 				"https://api.example.com", "/v1/api/orders/1");
+	}
+
+	@Test
+	void usesTheBasePathAsRenderedByFeign() {
+		assertBothSidesAgree("https://api.example.com/%76ersion", "/orders",
+				"https://api.example.com", "/version/orders");
 	}
 
 	@Test

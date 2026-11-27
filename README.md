@@ -102,7 +102,7 @@ feign-auth
 Feign 业务请求
    │
    ├─▶ RequestInterceptor（正向）
-   │     1. 从 target 拆出 base-url 与请求路径，两侧统一归一化口径
+   │     1. 按本次实际请求 URL 提取服务地址和请求路径；模板还没有绝对地址时才用声明的 target 补全
    │     2. ServiceMatcher：authority 过滤 → 剥 base-url 路径前缀 → 最长 path-prefixes → 兜底
    │     3. 选定服务后：OAuth2 选 Client / API Key 直接取 value
    │     4. OAuth2 → TokenFetcher：查缓存 → 未命中则加锁二次检查 → 取号 → 写缓存
@@ -277,7 +277,7 @@ public interface OrderFeignClient {
 
 1. **`configuration = FeignClientConfig.class` 不能漏。** 漏了以后请求照样发出去，但不带认证 Header、也不会做过期重放，典型现象是对端一直回 401 而日志里一条 `FeignAuth` 都没有。`FeignClientConfig` 由 starter 提供，不需要自己写。
 2. **`url` 用 `${feign-auth.services.<name>.base-url}` 引用**，避免域名写两处对不上。直接写死也可以，但必须与 `base-url` 的协议、端口、路径完全一致。
-3. **占位符键名拼错不会编译报错**，也不会在启动时报「占位符解析失败」：`@FeignClient` 注册发生在占位符解析器装上之前，`${...}` 会原样留在 target 上，第一次调用才以 `no service config matched for baseUrl=http://${...}` 暴露。
+3. **占位符键名拼错不会编译报错**。如果启动时没有拦住未解析的 `${...}`，首次调用会因无效目标地址失败（`cannot resolve a valid HTTP(S) request URL`），不会回退到其他服务的凭证。
 4. **启动类忘了 `@EnableFeignClients`**，否则注入客户端时启动报 `NoSuchBeanDefinitionException`（与 starter 无关）。接口不在启动类所在包时写 `@EnableFeignClients(basePackages = "com.acme.feign")`。
 
 ### 4.3 业务代码完全不感知 token
@@ -754,7 +754,7 @@ feign-auth:
 
 匹配分四步，在**每个业务请求**上执行一次：
 
-1. **按 authority 过滤**——把 Feign target 的 URL 与每个服务的 `base-url` 各自归一化成 `scheme://host:port`：
+1. **按 authority 过滤**——把本次请求的有效 URL 与每个服务的 `base-url` 各自归一化成 `scheme://host:port`：
    - scheme / host 忽略大小写；
    - 省略端口补默认端口（`http`→80，`https`→443）；
    - 路径不参与这一步比较。
@@ -765,6 +765,8 @@ feign-auth:
    - OAuth2：`clients` 中存在未配置 `path-prefixes` 的 Client。
 
 **前缀按路径段边界匹配**：`/api/measure` 命中 `/api/measure/1`，**不**命中 `/api/measurement/1`。前缀末尾的 `/` 会被忽略。
+
+Feign 方法传入动态 `URI` 或前置拦截器改写目标时，按改写后的地址匹配，不沿用声明目标的凭证。每次重试先清理本 Starter 上一次注入的请求头，再按本次目标重新匹配；未匹配时仍由 `fail-on-no-match` 决定是否放行。
 
 **歧义处理**
 
@@ -1748,7 +1750,8 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 2. **`response-status-field` 只支持对象路径**，不支持数组下标；值必须能转成整数（数字或数字字符串）。
 3. **取号 HTTP 客户端不自动重试、不跟随 3xx**：连接失败/超时直接抛 `FeignAuthTokenException`；重试交给 Feign `Retryer`。
 4. **`token-url` 缺少协议名或使用非 HTTP 协议**时请求期失败，错误文案不总带配置键（见 [6.6](#66-凭据与传输安全)）。
-5. **自定义 `RequestInterceptor` 改写了 `template.target(...)`** 时，路径归一化无法消除 host/前缀改写差异，可能出现「注入了令牌但不驱逐、不重放」。
+5. **改写请求地址必须发生在鉴权拦截之前**：使用动态 `URI` 参数，或确保改写目标的拦截器先执行。支持排序的 Spring Cloud OpenFeign 版本可将改写用的 Bean 拦截器排在本 Starter 的 `Ordered.LOWEST_PRECEDENCE` 之前；不支持排序时优先使用动态 `URI`。
+   `HeaderCustomizer` 改写目标会被拒绝。鉴权之后执行的其他拦截器或底层 `Client` 的目标改写、重定向不在此检查范围内，请勿在这些阶段跨目标转发鉴权头。
 6. **`path-prefixes` 中的 `//` 不会被折叠**，而请求路径会被折叠；前缀里不要写连续斜杠。
 7. **同一 host 只能有一个兜底**（API Key 无前缀 / OAuth2 有默认凭证），否则报冲突。
 8. **`expired-token-statuses` 一旦配置就完全替换默认值**，不会与 `[401, 421, 423]` 合并。
