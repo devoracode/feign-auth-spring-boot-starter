@@ -30,6 +30,19 @@ class OAuth2ClientMatcherTest {
 	}
 
 	@Test
+	void aUniqueLongestPrefixWinsInEveryClientOrderEvenWhenShorterPrefixesTie() {
+		FeignAuthProperties.Client first = client("short-first", "/api/measure");
+		FeignAuthProperties.Client second = client("short-second", "/api/measure");
+		FeignAuthProperties.Client longest = client("longest", "/api/measure/telemetry");
+		for (List<FeignAuthProperties.Client> order : Arrays.asList(
+				Arrays.asList(first, second, longest), Arrays.asList(first, longest, second),
+				Arrays.asList(second, first, longest), Arrays.asList(second, longest, first),
+				Arrays.asList(longest, first, second), Arrays.asList(longest, second, first))) {
+			assertThat(matcher.match("measure", service(order), "/api/measure/telemetry/1")).isSameAs(longest);
+		}
+	}
+
+	@Test
 	void defaultClientIsOnlyUsedWhenNoPrefixMatches() {
 		FeignAuthProperties.Service service = service(client("telemetry", "/api/measure"), client("fallback"));
 

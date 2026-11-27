@@ -32,6 +32,7 @@ public class OAuth2ClientMatcher {
 		String path = PathUtils.normalizeRequestPath(requestPath);
 		FeignAuthProperties.Client bestClient = null;
 		int bestMatchLength = 0;
+		boolean ambiguous = false;
 		for (FeignAuthProperties.Client client : auth.getClients()) {
 			if (client == null || client.isDefaultClient()) {
 				continue;
@@ -40,11 +41,15 @@ public class OAuth2ClientMatcher {
 			if (matchLength > bestMatchLength) {
 				bestClient = client;
 				bestMatchLength = matchLength;
+				ambiguous = false;
 			}
 			else if (matchLength > 0 && matchLength == bestMatchLength) {
-				throw new FeignAuthConfigurationException("Multiple OAuth2 clients matched requestPath=" + requestPath
-						+ " for service=" + serviceName);
+				ambiguous = true;
 			}
+		}
+		if (ambiguous) {
+			throw new FeignAuthConfigurationException("Multiple OAuth2 clients matched requestPath=" + requestPath
+					+ " for service=" + serviceName);
 		}
 		if (bestClient != null) {
 			return bestClient;

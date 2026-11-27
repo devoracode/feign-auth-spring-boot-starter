@@ -510,7 +510,7 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 规则：
 
 - 一个服务至少要有一个 Client，否则请求期抛 `No OAuth2 clients configured for service: <name>`。
-- 有 `path-prefixes` 的 Client 按**最长前缀**竞争；长度相同且都命中时抛 `Multiple OAuth2 clients matched requestPath=...`。
+- 有 `path-prefixes` 的 Client 按**最长前缀**竞争，与配置顺序无关；只有最终最长前缀并列时，才抛 `Multiple OAuth2 clients matched requestPath=...`。
 - **没有 `path-prefixes` 的 Client 是默认 Client**，只在所有带前缀的 Client 都没命中时使用。
 - 默认 Client 最多一个，配两个会抛 `Multiple default OAuth2 clients configured for service: <name>`。
 - 每个 Client 独立缓存，缓存键是 `{服务名}:{clientId}`。
