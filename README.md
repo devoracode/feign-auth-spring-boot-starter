@@ -1177,7 +1177,7 @@ auth:
 - 冷却自「确实删掉了缓存令牌」起算；缓存早已被自身 TTL 淘汰干净、本次什么都没删的空转**不**写入冷却时间戳（否则会把随后真正能删掉的令牌一并锁死 30 秒）。
 - 冷却期内的重复过期响应不再清缓存、不再重放，直接抛 `FeignAuthTokenException`。
 - 目的：远端持续 401 时不形成「401 → 刷新 → 401」风暴轰击 IdP。
-- 冷却期内的 WARN：`FeignAuth [oauth2] token eviction suppressed within cooldown for service='...', clientId='...'`。
+- 冷却期内的 WARN：`FeignAuth [oauth2] eviction suppressed by cooldown: service='...', clientId='...'`。
 
 ### 9.7 重试与请求重放
 

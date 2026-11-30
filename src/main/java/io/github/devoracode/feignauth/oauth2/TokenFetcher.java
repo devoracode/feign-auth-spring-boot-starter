@@ -94,8 +94,8 @@ public class TokenFetcher {
 		Long lastEviction = this.lastEvictionMillis.get(cacheKey);
 		if (lastEviction != null && now - lastEviction < EVICT_COOLDOWN_MILLIS) {
 			if (log.isWarnEnabled()) {
-				log.warn("FeignAuth [oauth2] token eviction suppressed within cooldown for service='"
-						+ serviceName + "', clientId='" + client.getId() + "'");
+				log.warn("FeignAuth [oauth2] eviction suppressed by cooldown: service='{}', clientId='{}'",
+						serviceName, client.getId());
 			}
 			return false;
 		}
@@ -105,8 +105,8 @@ public class TokenFetcher {
 		if (removed) {
 			this.lastEvictionMillis.put(cacheKey, now);
 			if (log.isInfoEnabled()) {
-				log.info("FeignAuth [oauth2] token evicted for service='" + serviceName + "', clientId='"
-						+ client.getId() + "'");
+				log.info("FeignAuth [oauth2] token evicted for service='{}', clientId='{}'",
+						serviceName, client.getId());
 			}
 		}
 		return removed;
@@ -176,7 +176,8 @@ public class TokenFetcher {
 					OAuth2AccessToken refreshed = tokenRequestClient.requestToken(serviceName, service, client);
 					tokenStore.put(cacheKey, refreshed);
 					if (log.isInfoEnabled()) {
-						log.info("FeignAuth [oauth2] fetching new token for service='" + serviceName + "', clientId='" + client.getId() + "'");
+						log.info("FeignAuth [oauth2] fetching new token for service='{}', clientId='{}'",
+								serviceName, client.getId());
 					}
 					return refreshed.getAccessToken();
 				});

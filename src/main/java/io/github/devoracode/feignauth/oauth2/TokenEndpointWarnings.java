@@ -24,9 +24,8 @@ final class TokenEndpointWarnings {
 	// 显式选择 parameters + GET 时 secret 会重新出现在 URL 中：提示一次，便于定位泄露来源
 	void warnCredentialsInQuery(String serviceName) {
 		if (this.warnedOnce.add("credentials-in-query:" + serviceName)) {
-			log.warn("FeignAuth: client-authentication=parameters with method=get puts client_id/client_secret"
-					+ " into the query string for service '" + serviceName + "'; they are visible to proxies,"
-					+ " gateways and access logs — the default basic mode keeps them in the Authorization header");
+			log.warn("FeignAuth: service '{}' puts credentials in query (parameters+get); prefer basic auth",
+					serviceName);
 		}
 	}
 
@@ -41,8 +40,8 @@ final class TokenEndpointWarnings {
 		}
 		if (this.warnedOnce.add("insecure-token-url:" + serviceName + ":"
 				+ scheme.toLowerCase(Locale.ROOT) + "://" + host + ":" + uri.getPort())) {
-			log.warn("FeignAuth: token-url of service '{}' is not https; client credentials and access tokens"
-					+ " can be read or modified in transit", serviceName);
+			log.warn("FeignAuth: token-url of service '{}' is not https; credentials can be intercepted",
+					serviceName);
 		}
 	}
 

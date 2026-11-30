@@ -89,12 +89,11 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
                         + "; set feign-auth.fail-on-no-match=false to send unmatched requests without auth headers");
             }
             if (this.noMatchWarnings.shouldWarn(baseUrl)) {
-                log.warn("FeignAuth: no service config matched for baseUrl=" + baseUrl + ", path=" + requestPath
-                    + " — request will be sent without auth header; this warning is logged once per baseUrl,"
-                    + " later occurrences are logged at debug level");
+                log.warn("FeignAuth: no service matched for baseUrl={}, path={}; sending without auth (warned once)",
+                    baseUrl, requestPath);
             } else if (log.isDebugEnabled()) {
-                log.debug("FeignAuth: no service config matched for baseUrl=" + baseUrl + ", path=" + requestPath
-                    + " — request will be sent without auth header");
+                log.debug("FeignAuth: no service matched for baseUrl={}, path={}; sending without auth",
+                    baseUrl, requestPath);
             }
             return;
         }
@@ -186,8 +185,8 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         String headerValue = prefix(auth) + auth.getValue();
         setHeader(template, headerName, headerValue);
         if (log.isDebugEnabled()) {
-            log.debug("FeignAuth [api-key] service='" + resolved.getServiceName() + "' header='" + headerName
-                + "' path=" + requestPath);
+            log.debug("FeignAuth [api-key] service='{}' header='{}' path={}",
+                resolved.getServiceName(), headerName, requestPath);
         }
         return headerName;
     }
@@ -202,7 +201,7 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
             String errorMessage = "FeignAuth [oauth2] failed to obtain token for service='"
                 + resolved.getServiceName() + "', path=" + requestPath;
             if (log.isErrorEnabled()) {
-                log.error(errorMessage + ": " + ex.getMessage(), ex);
+                log.error("{}: {}", errorMessage, ex.getMessage(), ex);
             }
             if (ex instanceof FeignAuthConfigurationException || ex instanceof FeignAuthTokenException) {
                 throw ex;
@@ -213,8 +212,8 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         String headerValue = prefix(auth) + token;
         setHeader(template, headerName, headerValue);
         if (log.isDebugEnabled()) {
-            log.debug("FeignAuth [oauth2] service='" + resolved.getServiceName() + "' header='" + headerName
-                + "' path=" + requestPath);
+            log.debug("FeignAuth [oauth2] service='{}' header='{}' path={}",
+                resolved.getServiceName(), headerName, requestPath);
         }
         return headerName;
     }

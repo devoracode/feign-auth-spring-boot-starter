@@ -162,7 +162,7 @@ final class FeignAuthStatusHandler {
 			Integer responseStatus = parseJsonField(body, responseStatusField);
 			if (responseStatus != null && auth.isExpiredTokenStatus(responseStatus)) {
 				if (log.isDebugEnabled()) {
-					log.debug("FeignAuth: detected expired token status " + responseStatus + " in response body");
+					log.debug("FeignAuth: detected expired token status {} in response body", responseStatus);
 				}
 				return responseStatus;
 			}
@@ -201,7 +201,7 @@ final class FeignAuthStatusHandler {
 			}
 		} catch (Exception e) {
 			if (log.isDebugEnabled()) {
-				log.debug("Failed to parse JSON field: " + fieldPath, e);
+				log.debug("Failed to parse JSON field: {}", fieldPath, e);
 			}
 		}
 
@@ -315,12 +315,11 @@ final class FeignAuthStatusHandler {
 				// 变成解析异常：返回 null 走「未匹配服务」分支，仍会抛出 FeignAuthTokenException，
 				// 只是不做令牌驱逐与重放
 				if (warnings.shouldWarn(request.url())) {
-					log.warn("FeignAuth: cannot parse request url '" + request.url()
-							+ "' for expired-token check: " + ex.getMessage()
-							+ "; this warning is logged once per url, later occurrences are logged at debug level");
+					log.warn("FeignAuth: cannot parse request url '{}' for expired-token check: {}; warned once",
+							request.url(), ex.getMessage());
 				} else if (log.isDebugEnabled()) {
-					log.debug("FeignAuth: cannot parse request url '" + request.url()
-							+ "' for expired-token check: " + ex.getMessage());
+					log.debug("FeignAuth: cannot parse request url '{}' for expired-token check: {}",
+							request.url(), ex.getMessage());
 				}
 				return null;
 			}

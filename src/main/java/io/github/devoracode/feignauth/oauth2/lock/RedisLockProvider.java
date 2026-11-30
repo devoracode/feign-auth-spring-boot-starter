@@ -62,8 +62,8 @@ public class RedisLockProvider implements LockProvider {
                     unlock(lockKey, requestId);
                 } catch (Exception ex) {
                     // 绝不掩盖原本的执行结果；锁本身会随 TTL 自动过期。
-                    log.warn("FeignAuth [redis-lock] unlock failed for key: " + key
-                            + ", lock will expire after " + DEFAULT_LOCK_TTL_SECONDS + "s", ex);
+                    log.warn("FeignAuth [redis-lock] unlock failed for key: {}, lock will expire after {}s",
+                            key, DEFAULT_LOCK_TTL_SECONDS, ex);
                 }
             }
         }

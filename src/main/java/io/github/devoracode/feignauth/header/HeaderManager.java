@@ -151,8 +151,8 @@ public class HeaderManager {
 		}
 		catch (Exception ex) {
 			if (log.isErrorEnabled()) {
-				log.error("FeignAuth: HeaderCustomizer " + customizer.getClass().getSimpleName()
-						+ " failed for service='" + serviceName + "': " + ex.getMessage(), ex);
+				log.error("FeignAuth: HeaderCustomizer {} failed for service='{}': {}",
+						customizer.getClass().getSimpleName(), serviceName, ex.getMessage(), ex);
 			}
 			throw ex;
 		}

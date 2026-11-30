@@ -417,7 +417,7 @@ class OAuth2TokenRequestClientTest {
 
 			assertThat(recorded.get().query).contains("client_secret=secret");
 			assertThat(recorded.get().authorization).isNull();
-			assertThat(logs.contains(Level.WARN, "into the query string")).isTrue();
+			assertThat(logs.contains(Level.WARN, "puts credentials in query")).isTrue();
 			assertThat(logs.count(Level.WARN)).isEqualTo(1L);
 		}
 		finally {

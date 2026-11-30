@@ -62,8 +62,8 @@ public class RedisTokenStore implements TokenStore {
         }
         catch (SerializationException ex) {
             // 坏值（非法 JSON/旧格式）会让每次请求都静默重新拉取令牌，删除后由 put 以正确类型覆盖
-            log.warn("FeignAuth [redis-store] cannot deserialize key '" + fullKey + "': " + ex.getMessage()
-                    + ", removing it");
+            log.warn("FeignAuth [redis-store] cannot deserialize key '{}': {}, removing it",
+                    fullKey, ex.getMessage());
             redisTemplate.delete(fullKey);
             return null;
         }
@@ -75,8 +75,8 @@ public class RedisTokenStore implements TokenStore {
         }
         // 外部写入的异常值（例如序列化器不匹配）会导致每次请求都静默重新拉取
         // 令牌；此处删除一次，使下一次 put 以正确类型覆盖。
-        log.warn("FeignAuth [redis-store] unexpected value type " + value.getClass().getName()
-                + " for key '" + fullKey + "', removing it");
+        log.warn("FeignAuth [redis-store] unexpected value type {} for key '{}', removing it",
+                value.getClass().getName(), fullKey);
         redisTemplate.delete(fullKey);
         return null;
     }
