@@ -938,7 +938,7 @@ public interface HeaderCustomizer {
 
     boolean supports(String serviceName, FeignAuthProperties.Service service);
 
-    /** 业务请求：ctx 提供 requestPath、queryParams、method、body、template */
+    /** 业务请求：ctx 提供 requestPath、method、body 和 template */
     default void customize(RequestContext ctx, HttpHeaders headers) {}
 
     /** Token 请求：ctx 提供 client、parameters */
@@ -955,8 +955,7 @@ public interface HeaderCustomizer {
 | `getRequestPath()` | 归一化后的请求路径 |
 | `getMethod()` | HTTP 方法 |
 | `getBody()` | 请求体字节（可能为 null） |
-| `getQueryParams()` | 查询参数 Map |
-| `getTemplate()` | 完整 `RequestTemplate`，可读取任意内容 |
+| `getTemplate()` | 完整 `RequestTemplate`，可读取查询参数及其他请求内容 |
 
 **`TokenRequestContext` 提供：**
 
@@ -1003,7 +1002,7 @@ public class OrderSignatureCustomizer implements HeaderCustomizer {
 
     @Override
     public void customize(RequestContext ctx, HttpHeaders headers) {
-        String sign = signer.sign(ctx.getRequestPath(), ctx.getQueryParams(), ctx.getBody());
+        String sign = signer.sign(ctx.getRequestPath(), ctx.getTemplate().queries(), ctx.getBody());
         headers.set("X-Timestamp", String.valueOf(System.currentTimeMillis()));
         headers.set("X-Signature", sign);
     }
