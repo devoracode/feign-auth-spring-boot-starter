@@ -2,6 +2,7 @@ package io.github.devoracode.feignauth.autoconfigure;
 
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.support.AuthType;
+import io.github.devoracode.feignauth.support.HttpTimeouts;
 import lombok.Getter;
 import lombok.Setter;
 import org.apache.commons.lang3.StringUtils;
@@ -54,9 +55,9 @@ public class FeignAuthProperties implements InitializingBean {
 
     /** 校验取号 HTTP 超时和连接池上限，避免非法值在建池或请求时才暴露。 */
     private static void validateHttp(Http http) {
-        requirePositiveDuration("feign-auth.http.connect-timeout", http.getConnectTimeout());
-        requirePositiveDuration("feign-auth.http.connection-request-timeout", http.getConnectionRequestTimeout());
-        requirePositiveDuration("feign-auth.http.socket-timeout", http.getSocketTimeout());
+        HttpTimeouts.requirePositive("feign-auth.http.connect-timeout", http.getConnectTimeout());
+        HttpTimeouts.requirePositive("feign-auth.http.connection-request-timeout", http.getConnectionRequestTimeout());
+        HttpTimeouts.requirePositive("feign-auth.http.socket-timeout", http.getSocketTimeout());
         requirePositive("feign-auth.http.max-total", http.getMaxTotal());
         requirePositive("feign-auth.http.default-max-per-route", http.getDefaultMaxPerRoute());
     }
@@ -141,16 +142,6 @@ public class FeignAuthProperties implements InitializingBean {
                         "must be an HTTP status code between 100 and 599; business status codes such as"
                                 + " 10001 are allowed only together with response-status-field");
             }
-        }
-    }
-
-    // RequestConfig 把 0 解释为无限等待，故凡是折算到毫秒后不大于 0 的一律拒绝：
-    // 0、负值、以及不足 1 毫秒的正值（四舍五入后同样是 0）。口径与 OAuth2TokenRequestClient.toMillis 一致。
-    // 用 compareTo 而不是 toMillis()：后者的 seconds*1000 走 multiplyExact，超大时长会先抛
-    // ArithmeticException，消息里既没有配置键、也不是「invalid configuration」的口径
-    private static void requirePositiveDuration(String key, Duration timeout) {
-        if (timeout == null || timeout.compareTo(Duration.ofMillis(1)) < 0) {
-            throw invalid(key, timeout, "must be a positive duration (0 means infinite wait)");
         }
     }
 

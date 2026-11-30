@@ -150,21 +150,45 @@ class HeaderManagerTest {
 	}
 
 	@Test
-	void customizerOverrideAppliesTwiceWithoutAccumulating() {
+	void customizerReplacesTemplateHeaderWithMultipleValuesWithoutAccumulating() {
 		FeignAuthProperties.Service service = serviceWithRequestHeaders(headers("X-App-Id", "static"));
 		RequestTemplate template = template("https://api.example.com", "/api/data");
+		template.header("X-App-Id", "original");
 
 		HeaderCustomizer overrider = new HeaderCustomizer() {
 			@Override public boolean supports(String n, FeignAuthProperties.Service s) { return true; }
 			@Override public void customize(RequestContext ctx, HttpHeaders h) {
-				h.set("X-App-Id", "dynamic");
+				h.put("X-App-Id", Arrays.asList("dynamic-a", "dynamic-b"));
 			}
 		};
 		HeaderManager manager = new HeaderManager(Collections.singletonList(overrider));
 		manager.applyRequestHeaders("svc", service, "/api/data", template);
 		manager.applyRequestHeaders("svc", service, "/api/data", template);
 
-		assertThat(template.headers().get("X-App-Id")).containsExactly("dynamic");
+		assertThat(template.headers().get("X-App-Id")).containsExactly("dynamic-a", "dynamic-b");
+	}
+
+	@Test
+	void emptyCustomHeaderValuesLeaveExistingTemplateHeaderUntouched() {
+		FeignAuthProperties.Service service = serviceWithRequestHeaders(Collections.emptyMap());
+		RequestTemplate template = template("https://api.example.com", "/api/data");
+		template.header("X-App-Id", "original");
+
+		HeaderCustomizer customizer = new HeaderCustomizer() {
+			@Override
+			public boolean supports(String name, FeignAuthProperties.Service candidate) {
+				return true;
+			}
+
+			@Override
+			public void customize(RequestContext context, HttpHeaders headers) {
+				headers.put("X-App-Id", Collections.emptyList());
+			}
+		};
+		new HeaderManager(Collections.singletonList(customizer))
+				.applyRequestHeaders("svc", service, "/api/data", template);
+
+		assertThat(template.headers().get("X-App-Id")).containsExactly("original");
 	}
 
 	@Test

@@ -224,6 +224,21 @@ class FeignAuthStatusMessageTest {
 	}
 
 	@Test
+	void nestedTextStatusCanEvictTheToken() {
+		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
+		service.getAuth().setResponseStatusField("data.status.code");
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken("measure", MEASURE_PATH)).thenReturn(true);
+		Response response = response(500, BASE_URL + MEASURE_PATH).toBuilder()
+				.body("{\"data\":{\"status\":{\"code\":\"421\"}}}", StandardCharsets.UTF_8).build();
+
+		Exception exception = handler("measure", service, tokenFetcher).handle("MeasureClient#get", response);
+
+		assertThat(exception).isInstanceOf(RetryableException.class);
+		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH);
+	}
+
+	@Test
 	void oversizedBodyCannotEvictTokenEvenWhenItsPrefixContainsAnExpiredStatus() {
 		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
 		service.getAuth().setResponseStatusField("code");

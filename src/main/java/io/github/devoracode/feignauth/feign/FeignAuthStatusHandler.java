@@ -11,6 +11,7 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import io.github.devoracode.feignauth.support.AuthType;
+import io.github.devoracode.feignauth.support.JsonNodePaths;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -186,17 +187,7 @@ final class FeignAuthStatusHandler {
 		}
 
 		try {
-			JsonNode root = this.objectMapper.readTree(jsonBody);
-			String[] fields = fieldPath.split("\\.");
-			JsonNode current = root;
-
-			for (String field : fields) {
-				if (current == null || current.isNull()) {
-					return null;
-				}
-				current = current.get(field);
-			}
-
+			JsonNode current = JsonNodePaths.find(this.objectMapper.readTree(jsonBody), fieldPath);
 			if (current != null && !current.isNull()) {
 				if (current.isNumber()) {
 					return current.asInt();

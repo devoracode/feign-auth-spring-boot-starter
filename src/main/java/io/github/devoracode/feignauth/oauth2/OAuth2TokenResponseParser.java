@@ -3,6 +3,7 @@ package io.github.devoracode.feignauth.oauth2;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
+import io.github.devoracode.feignauth.support.JsonNodePaths;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.util.Assert;
 
@@ -196,7 +197,7 @@ public class OAuth2TokenResponseParser {
 	/** 显式路径配置无效时直接失败；未配置时才按顺序尝试预设字段。 */
 	private static String extractAccessToken(JsonNode root, String tokenField) {
 		if (StringUtils.isNotBlank(tokenField)) {
-			String token = resolveTokenByPath(root, tokenField.trim());
+			String token = accessTokenValue(JsonNodePaths.find(root, tokenField.trim()));
 			if (token == null) {
 				throw new FeignAuthTokenException(
 						"Token field '" + tokenField + "' not found or blank in response");
@@ -208,19 +209,6 @@ public class OAuth2TokenResponseParser {
 			throw new FeignAuthTokenException("Token field not found in response");
 		}
 		return token;
-	}
-
-	/** 按点分隔路径在 JSON 对象中逐层取值，不经过数组。 */
-	private static String resolveTokenByPath(JsonNode root, String tokenField) {
-		String[] segments = tokenField.split("\\.");
-		JsonNode node = root;
-		for (String segment : segments) {
-			if (node == null || !node.isObject()) {
-				return null;
-			}
-			node = node.get(segment);
-		}
-		return accessTokenValue(node);
 	}
 
 	/** 查找首个可作为令牌的顶层字段。 */
