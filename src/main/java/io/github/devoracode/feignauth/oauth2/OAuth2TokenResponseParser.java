@@ -44,6 +44,10 @@ public class OAuth2TokenResponseParser {
 
 	/**
 	 * 解析令牌端点返回的 HTTP 响应。
+	 * <pre>{@code
+	 * OAuth2AccessToken token = parser.parse(
+	 *         200, "{\"access_token\":\"example-token\",\"expires_in\":600}", 60, null, null);
+	 * }</pre>
 	 * @param statusCode 令牌响应的 HTTP 状态码
 	 * @param body 原始响应体
 	 * @param expireAheadSeconds 令牌到期前多少秒即应刷新
@@ -51,6 +55,7 @@ public class OAuth2TokenResponseParser {
 	 * @param configuredExpiresInSeconds 可选的配置令牌 TTL（秒）；为正数时覆盖
 	 *        对响应体的解析
 	 * @return 装配完成的访问令牌
+	 * @throws FeignAuthTokenException 响应不是成功状态、JSON 不可解析或令牌字段无效
 	 */
 	public OAuth2AccessToken parse(int statusCode, String body, long expireAheadSeconds, String tokenField,
 			Long configuredExpiresInSeconds) {
@@ -83,6 +88,7 @@ public class OAuth2TokenResponseParser {
 		}
 	}
 
+	/** 提取允许公开的 OAuth2 错误码；不拼接任意响应正文或错误描述。 */
 	private String describeFailure(int statusCode, String body) {
 		String message = "Token request failed: " + statusCode;
 		if (StringUtils.isBlank(body)) {
@@ -98,6 +104,7 @@ public class OAuth2TokenResponseParser {
 		}
 	}
 
+	/** 将非空白的 JSON 标量转为文本，忽略容器节点。 */
 	private static String textValue(JsonNode node) {
 		if (node == null || !node.isValueNode()) {
 			return null;
@@ -106,6 +113,7 @@ public class OAuth2TokenResponseParser {
 		return StringUtils.isNotBlank(value) ? value : null;
 	}
 
+	/** 优先使用正数的配置有效期，其次读取响应，找不到时使用内置默认值。 */
 	private static long resolveExpiresInSeconds(JsonNode root, Long configuredExpiresInSeconds) {
 		if (configuredExpiresInSeconds != null && configuredExpiresInSeconds > 0) {
 			return configuredExpiresInSeconds;
@@ -113,6 +121,7 @@ public class OAuth2TokenResponseParser {
 		return findExpiresInSeconds(root, DEFAULT_EXPIRES_IN_SECONDS);
 	}
 
+	/** 从根节点按层搜索已知的有效期字段，并限制遍历深度。 */
 	private static long findExpiresInSeconds(JsonNode root, long defaultValue) {
 		List<JsonNode> currentLevel = Collections.singletonList(root);
 		for (int depth = 0; depth < MAX_EXPIRES_IN_SEARCH_DEPTH; depth++) {
@@ -136,6 +145,7 @@ public class OAuth2TokenResponseParser {
 		return defaultValue;
 	}
 
+	/** 收集下一层对象节点，不进入数组或标量。 */
 	private static void collectObjectChildren(JsonNode node, List<JsonNode> children) {
 		if (node == null || !node.isObject()) {
 			return;
@@ -149,6 +159,7 @@ public class OAuth2TokenResponseParser {
 		}
 	}
 
+	/** 按预设字段优先级读取第一个有效期值。 */
 	private static Long readPositiveLongFromKnownFields(JsonNode node) {
 		for (String fieldName : EXPIRES_IN_FIELD_NAMES) {
 			Long value = readPositiveLong(node.get(fieldName));
@@ -159,6 +170,7 @@ public class OAuth2TokenResponseParser {
 		return null;
 	}
 
+	/** 将数字或可解析的字符串转换为正整数秒数，否则返回 {@code null}。 */
 	private static Long readPositiveLong(JsonNode node) {
 		if (node == null || node.isNull()) {
 			return null;
@@ -181,6 +193,7 @@ public class OAuth2TokenResponseParser {
 		return null;
 	}
 
+	/** 显式路径配置无效时直接失败；未配置时才按顺序尝试预设字段。 */
 	private static String extractAccessToken(JsonNode root, String tokenField) {
 		if (StringUtils.isNotBlank(tokenField)) {
 			String token = resolveTokenByPath(root, tokenField.trim());
@@ -197,6 +210,7 @@ public class OAuth2TokenResponseParser {
 		return token;
 	}
 
+	/** 按点分隔路径在 JSON 对象中逐层取值，不经过数组。 */
 	private static String resolveTokenByPath(JsonNode root, String tokenField) {
 		String[] segments = tokenField.split("\\.");
 		JsonNode node = root;
@@ -209,6 +223,7 @@ public class OAuth2TokenResponseParser {
 		return accessTokenValue(node);
 	}
 
+	/** 查找首个可作为令牌的顶层字段。 */
 	private static String firstTokenValue(JsonNode root, String... fieldNames) {
 		return Arrays.stream(fieldNames)
 				.map(root::get)
@@ -218,6 +233,7 @@ public class OAuth2TokenResponseParser {
 				.orElse(null);
 	}
 
+	/** 只接受非空白文本或数字作为令牌，拒绝布尔值、空值和容器。 */
 	private static String accessTokenValue(JsonNode node) {
 		if (node == null || (!node.isTextual() && !node.isNumber())) {
 			return null;

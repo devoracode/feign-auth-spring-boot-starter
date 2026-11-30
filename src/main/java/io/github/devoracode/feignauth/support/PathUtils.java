@@ -123,7 +123,7 @@ public final class PathUtils {
 	 * <p><b>示例：</b></p>
 	 * <pre>{@code
 	 * PathUtils.isSameBaseUrl("https://api.example.com", "https://api.example.com/") // true
-	 * PathUtils.isSameBaseUrl("HTTP://HOST.COM", "https://host.com")                  // true
+	 * PathUtils.isSameBaseUrl("HTTP://HOST.COM", "http://host.com")                   // true
 	 * PathUtils.isSameBaseUrl("https://a.com", "https://b.com")                       // false
 	 * PathUtils.isSameBaseUrl("", "https://a.com")                                    // false
 	 * PathUtils.isSameBaseUrl(null, "https://a.com")                                  // false
@@ -211,6 +211,7 @@ public final class PathUtils {
 		}
 	}
 
+	/** 构造小写协议和主机组成的路由键，为 HTTP(S) 补齐默认端口。 */
 	private static String authorityOf(URI uri) {
 		String scheme = uri.getScheme();
 		String host = uri.getHost();
@@ -225,6 +226,7 @@ public final class PathUtils {
 		return port > 0 ? authority + ":" + port : authority;
 	}
 
+	/** 使用与请求相同的规则归一化配置路径，便于按路径段匹配。 */
 	private static String pathOf(URI uri) {
 		// 与请求路径同口径折叠连续斜杠：否则 base-url 写成 https://api.x.com/api//v1 时，
 		// 配置侧路径剥不掉已归一化的请求路径，配置的路径段作为外层前缀会静默失效
@@ -246,8 +248,10 @@ public final class PathUtils {
 		/** 无 authority、无路径段：对应空白或无法解析的 URL。 */
 		public static final BaseUrlParts EMPTY = new BaseUrlParts(null, "");
 
+		/** 归一化的服务地址，可为 {@code null}。例：{@code parts.getAuthority()}。 */
 		private final String authority;
 
+		/** 归一化的基础路径，无路径时为空串。例：{@code parts.getBasePath()}。 */
 		private final String basePath;
 
 		private BaseUrlParts(String authority, String basePath) {
@@ -257,6 +261,7 @@ public final class PathUtils {
 
 	}
 
+	/** 返回 HTTP 或 HTTPS 的默认端口；其他协议返回 {@code -1}。 */
 	private static int defaultPort(String scheme) {
 		if ("http".equalsIgnoreCase(scheme)) {
 			return 80;
@@ -321,6 +326,7 @@ public final class PathUtils {
 	 * 若均不匹配则返回 {@code 0}。
 	 * <p>
 	 * 接受 {@link List} 参数的重载。
+	 * <p>例：{@code PathUtils.bestPrefixMatchLength(java.util.Arrays.asList("/api"), "/api/orders")} 返回 {@code 4}。
 	 *
 	 * @param prefixes 候选路径前缀
 	 * @param requestPath 归一化后的请求路径

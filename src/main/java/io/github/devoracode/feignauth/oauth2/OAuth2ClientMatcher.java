@@ -14,11 +14,13 @@ import org.springframework.util.Assert;
 public class OAuth2ClientMatcher {
 
 	/**
-	 * 选择与给定请求路径最匹配的 OAuth2 Client。
+	 * 选择最长前缀命中的 OAuth2 客户端；没有前缀命中时尝试使用唯一的默认客户端。
+	 * <p>例：{@code FeignAuthProperties.Client client = matcher.match("orders", service, "/reports/daily")}。
 	 * @param serviceName 逻辑服务名
 	 * @param service 服务配置
 	 * @param requestPath 用于 Client 匹配的路径，不含服务 {@code base-url} 的基础目录
 	 * @return 选中的 Client
+	 * @throws FeignAuthConfigurationException 未配置客户端、没有可用匹配或匹配有歧义
 	 */
 	public FeignAuthProperties.Client match(String serviceName, FeignAuthProperties.Service service,
 			String requestPath) {

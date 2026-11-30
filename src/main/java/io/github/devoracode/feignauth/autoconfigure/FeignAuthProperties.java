@@ -25,18 +25,22 @@ import java.util.Map;
 @ConfigurationProperties(prefix = "feign-auth")
 public class FeignAuthProperties implements InitializingBean {
 
+    /** 缓存和锁配置。例：{@code properties.getCache().setProvider("redis")}。 */
     private Cache cache = new Cache();
 
+    /** 取号 HTTP 客户端配置。例：{@code properties.getHttp().setMaxTotal(100)}。 */
     private Http http = new Http();
 
+    /** 未匹配服务时是否拒绝请求。例：{@code properties.setFailOnNoMatch(false); properties.isFailOnNoMatch();}。 */
     private boolean failOnNoMatch = true;
 
+    /** 以逻辑名称为键的服务配置。例：{@code properties.setServices(services); properties.getServices().get("orders");}。 */
     private Map<String, Service> services = new HashMap<>();
 
     /**
-     * 启动期校验数值类配置。越界的池上限会在建池时抛出与配置键无关的
-     * IllegalArgumentException，而超时配成 0 或负值会被当作「无限等待」让取号永久挂起，
-     * 两者都拖到运行期才暴露，故在此按配置键快速失败。
+     * 在绑定完成后校验 HTTP、缓存和各服务的鉴权选项，错误消息会指出具体配置键。
+     * <p>Spring 自动调用；在容器外组装配置时可调用 {@code properties.afterPropertiesSet()}。
+     * @throws FeignAuthConfigurationException 配置值非法
      */
     @Override
     public void afterPropertiesSet() {
@@ -48,6 +52,7 @@ public class FeignAuthProperties implements InitializingBean {
         }
     }
 
+    /** 校验取号 HTTP 超时和连接池上限，避免非法值在建池或请求时才暴露。 */
     private static void validateHttp(Http http) {
         requirePositiveDuration("feign-auth.http.connect-timeout", http.getConnectTimeout());
         requirePositiveDuration("feign-auth.http.connection-request-timeout", http.getConnectionRequestTimeout());
@@ -56,6 +61,7 @@ public class FeignAuthProperties implements InitializingBean {
         requirePositive("feign-auth.http.default-max-per-route", http.getDefaultMaxPerRoute());
     }
 
+    /** 校验 Redis 键前缀与锁参数；允许只尝试一次，但锁租期必须为正。 */
     private static void validateRedis(Redis redis) {
         if (redis.getKeyPrefix() == null) {
             throw invalid("feign-auth.cache.redis.key-prefix", null, "must not be null");
@@ -81,7 +87,7 @@ public class FeignAuthProperties implements InitializingBean {
     }
 
     /**
-     * 只校验数值边界；服务级 auth 缺失或 {@code type} 非法仍由请求期匹配阶段快速失败。
+     * 校验单个服务的令牌时效、过期状态与客户端认证方式；缺失或非法的认证类型仍由请求期匹配拦截。
      */
     private static void validateService(String name, Service service) {
         if (service == null || service.getAuth() == null) {
@@ -148,22 +154,33 @@ public class FeignAuthProperties implements InitializingBean {
         }
     }
 
+    /** 拒绝为零或负数的配置项，并在异常中带上配置键。 */
     private static void requirePositive(String key, long value) {
         if (value <= 0) {
             throw invalid(key, value, "must be greater than 0");
         }
     }
 
+    /** 统一配置异常的文案，保留配置键、收到的值和合法范围。 */
     private static FeignAuthConfigurationException invalid(String key, Object value, String requirement) {
         return new FeignAuthConfigurationException(
                 "FeignAuth: invalid configuration " + key + "=" + value + ", " + requirement);
     }
 
-    // 自定义 @Bean 时显式置空不该让下游 getCache()/getHttp() 链路 NPE，统一回退默认值
+    /**
+     * 替换缓存配置；传入 {@code null} 时恢复默认配置。
+     * <p>例：{@code properties.setCache(new FeignAuthProperties.Cache())}。
+     * @param cache 缓存配置，可为 {@code null}
+     */
     public void setCache(Cache cache) {
         this.cache = cache == null ? new Cache() : cache;
     }
 
+    /**
+     * 替换取号 HTTP 客户端配置；传入 {@code null} 时恢复默认配置。
+     * <p>例：{@code properties.setHttp(new FeignAuthProperties.Http())}。
+     * @param http HTTP 客户端配置，可为 {@code null}
+     */
     public void setHttp(Http http) {
         this.http = http == null ? new Http() : http;
     }
@@ -175,43 +192,60 @@ public class FeignAuthProperties implements InitializingBean {
     @Setter
     public static class Http {
 
+        /** 建连超时。例：{@code http.setConnectTimeout(Duration.ofSeconds(2)); http.getConnectTimeout();}。 */
         private Duration connectTimeout = Duration.ofSeconds(5);
 
+        /**
+         * 从连接池借用连接的等待上限。
+         * <p>例：{@code http.setConnectionRequestTimeout(Duration.ofSeconds(2)); http.getConnectionRequestTimeout();}。
+         */
         private Duration connectionRequestTimeout = Duration.ofSeconds(5);
 
+        /** 读取超时。例：{@code http.setSocketTimeout(Duration.ofSeconds(8)); http.getSocketTimeout();}。 */
         private Duration socketTimeout = Duration.ofSeconds(10);
 
+        /** 连接池总上限。例：{@code http.setMaxTotal(100); http.getMaxTotal();}。 */
         private int maxTotal = 200;
 
+        /** 单路由连接上限。例：{@code http.setDefaultMaxPerRoute(20); http.getDefaultMaxPerRoute();}。 */
         private int defaultMaxPerRoute = 50;
 
     }
 
+    /** 缓存实现与锁的选型配置。 */
     @Getter
     @Setter
     public static class Cache {
 
-        /**
-         * local | redis
-         */
+        /** 存储与锁的实现，支持 {@code local} 或 {@code redis}。例：{@code cache.setProvider("redis"); cache.getProvider();}。 */
         private String provider = "local";
 
+        /** 内置 Redis 缓存与锁的配置。例：{@code cache.getRedis().getLockTtlSeconds()}。 */
         private Redis redis = new Redis();
 
+        /**
+         * 替换 Redis 配置；传入 {@code null} 时恢复默认配置。
+         * <p>例：{@code cache.setRedis(new FeignAuthProperties.Redis())}。
+         * @param redis Redis 配置，可为 {@code null}
+         */
         public void setRedis(Redis redis) {
             this.redis = redis == null ? new Redis() : redis;
         }
 
     }
 
+    /** 内置 Redis 缓存与分布式锁的选项。 */
     @Getter
     @Setter
     public static class Redis {
 
+        /** 令牌键与锁键共用的前缀。例：{@code redis.setKeyPrefix("orders:auth:"); redis.getKeyPrefix();}。 */
         private String keyPrefix = "feign-auth:";
 
+        /** 首次尝试之后最多重试几次。例：{@code redis.setLockMaxRetries(0); redis.getLockMaxRetries();}。 */
         private int lockMaxRetries = 60;
 
+        /** 获取锁后租期的秒数。例：{@code redis.setLockTtlSeconds(45); redis.getLockTtlSeconds();}。 */
         private long lockTtlSeconds = 30L;
 
     }
@@ -223,8 +257,10 @@ public class FeignAuthProperties implements InitializingBean {
     @Setter
     public static class Service {
 
+        /** 服务地址及可选路径范围。例：{@code service.setBaseUrl("https://api.example.com/v1"); service.getBaseUrl();}。 */
         private String baseUrl;
 
+        /** 服务的鉴权选项。例：{@code service.setAuth(auth); service.getAuth().isOAuth2();}。 */
         private Auth auth = new Auth();
 
     }
@@ -236,53 +272,86 @@ public class FeignAuthProperties implements InitializingBean {
     @Setter
     public static class Auth {
 
+        /** 认证类型。例：{@code auth.setType("oauth2"); auth.getType();}。 */
         private String type;
 
+        /** OAuth2 取号端点。例：{@code auth.setTokenUrl("https://idp.example.com/token"); auth.getTokenUrl();}。 */
         private String tokenUrl;
 
+        /** 取号 HTTP 方法。例：{@code auth.setMethod("post"); auth.getMethod();}。 */
         private String method = "post";
 
         /**
          * 客户端凭证的发送方式：{@code auto}（默认）| {@code basic} | {@code parameters}。
+         * <p>例：{@code auth.setClientAuthentication("basic"); auth.getClientAuthentication();}。
          */
         private String clientAuthentication = "auto";
 
+        /** OAuth2 令牌的注入头名。例：{@code auth.setTokenHeader("Authorization"); auth.getTokenHeader();}。 */
         private String tokenHeader = "x-token";
 
+        /** API Key 的注入头名。例：{@code auth.setHeaderName("X-Api-Key"); auth.getHeaderName();}。 */
         private String headerName = "Authorization";
 
+        /** 写入鉴权头前加在凭证上的前缀。例：{@code auth.setTokenPrefix("Bearer "); auth.getTokenPrefix();}。 */
         private String tokenPrefix;
 
+        /** API Key 凭证，不应写入日志。例：{@code auth.setValue(apiKey); auth.getValue();}。 */
         private String value;
 
+        /** 提前刷新的秒数。例：{@code auth.setExpireAheadSeconds(15); auth.getExpireAheadSeconds();}。 */
         private long expireAheadSeconds = 60;
 
+        /** 令牌在响应 JSON 中的点分隔路径。例：{@code auth.setTokenField("data.token"); auth.getTokenField();}。 */
         private String tokenField;
 
+        /** 配置的令牌有效期（秒），优先于响应值。例：{@code auth.setTokenExpiresInSeconds(600L); auth.getTokenExpiresInSeconds();}。 */
         private Long tokenExpiresInSeconds;
 
+        /** 可替换令牌请求的字段名。例：{@code auth.setRequestFields(fields); auth.getRequestFields();}。 */
         private RequestFields requestFields = new RequestFields();
 
+        /** 可按路径路由的 OAuth2 客户端。例：{@code auth.setClients(clients); auth.getClients();}。 */
         private List<Client> clients = new ArrayList<>();
 
+        /** API Key 服务的路径前缀。例：{@code auth.setPathPrefixes(prefixes); auth.getPathPrefixes();}。 */
         private List<String> pathPrefixes = new ArrayList<>();
 
+        /** 取号请求的静态头。例：{@code auth.setTokenRequestHeaders(headers); auth.getTokenRequestHeaders();}。 */
         private Map<String, String> tokenRequestHeaders = new HashMap<>();
 
+        /** Feign 业务请求的静态头。例：{@code auth.setRequestHeaders(headers); auth.getRequestHeaders();}。 */
         private Map<String, String> requestHeaders = new HashMap<>();
 
+        /** 触发过期处理的状态码。例：{@code auth.setExpiredTokenStatuses(statuses); auth.getExpiredTokenStatuses();}。 */
         private List<Integer> expiredTokenStatuses = new ArrayList<>();
 
+        /** 响应中可选的业务状态路径。例：{@code auth.setResponseStatusField("data.code"); auth.getResponseStatusField();}。 */
         private String responseStatusField;
 
+        /**
+         * 判断是否使用 OAuth2 认证。
+         * <p>例：{@code auth.setType("oauth2"); auth.isOAuth2();} 返回 {@code true}。
+         * @return 配置的类型是否为 OAuth2
+         */
         public boolean isOAuth2() {
             return AuthType.OAUTH2 == AuthType.from(this.type);
         }
 
+        /**
+         * 判断是否使用 API Key 认证。
+         * <p>例：{@code auth.setType("api-key"); auth.isApiKey();} 返回 {@code true}。
+         * @return 配置的类型是否为 API Key
+         */
         public boolean isApiKey() {
             return AuthType.API_KEY == AuthType.from(this.type);
         }
 
+        /**
+         * 解析实际使用的鉴权头名；空白时 API Key 用 {@code Authorization}，OAuth2 用 {@code x-token}。
+         * <p>例：{@code auth.setType("api-key"); auth.resolveHeaderName();} 在未指定头名时返回 {@code Authorization}。
+         * @return 实际的鉴权头名
+         */
         public String resolveHeaderName() {
             if (isApiKey()) {
                 return StringUtils.defaultIfBlank(this.headerName, "Authorization");
@@ -290,6 +359,11 @@ public class FeignAuthProperties implements InitializingBean {
             return StringUtils.defaultIfBlank(this.tokenHeader, "x-token");
         }
 
+        /**
+         * 判断该服务能否处理没有命中路径前缀的请求。
+         * <p>例：{@code auth.setType("api-key"); auth.isFallback();} 在未配置前缀时返回 {@code true}。
+         * @return API Key 未限定前缀，或 OAuth2 配有默认客户端时返回 {@code true}
+         */
         public boolean isFallback() {
             if (isApiKey()) {
                 return this.pathPrefixes == null || this.pathPrefixes.isEmpty();
@@ -305,6 +379,12 @@ public class FeignAuthProperties implements InitializingBean {
             return false;
         }
 
+        /**
+         * 判断状态码是否表示令牌过期；未配置专用列表时使用 {@code 401}、{@code 421}、{@code 423}。
+         * <p>例：{@code new FeignAuthProperties.Auth().isExpiredTokenStatus(401)} 返回 {@code true}。
+         * @param status HTTP 状态码或配置的业务状态码
+         * @return 是否命中过期状态列表
+         */
         public boolean isExpiredTokenStatus(int status) {
             if (this.expiredTokenStatuses != null && !this.expiredTokenStatuses.isEmpty()) {
                 return this.expiredTokenStatuses.contains(status);
@@ -321,10 +401,13 @@ public class FeignAuthProperties implements InitializingBean {
     @Setter
     public static class RequestFields {
 
+        /** 客户端 ID 的参数名。例：{@code fields.setClientId("clientId"); fields.getClientId();}。 */
         private String clientId;
 
+        /** 客户端密钥的参数名。例：{@code fields.setClientSecret("clientSecret"); fields.getClientSecret();}。 */
         private String clientSecret;
 
+        /** 授权模式的参数名。例：{@code fields.setGrantType("grantType"); fields.getGrantType();}。 */
         private String grantType;
 
     }
@@ -336,14 +419,23 @@ public class FeignAuthProperties implements InitializingBean {
     @Setter
     public static class Client {
 
+        /** OAuth2 客户端 ID。例：{@code client.setId("orders-client"); client.getId();}。 */
         private String id;
 
+        /** OAuth2 客户端密钥，不应写入日志。例：{@code client.setSecret(secret); client.getSecret();}。 */
         private String secret;
 
+        /** 申请令牌的授权模式。例：{@code client.setGrantType("client_credentials"); client.getGrantType();}。 */
         private String grantType;
 
+        /** 客户端相对于服务基础路径的匹配前缀。例：{@code client.setPathPrefixes(prefixes); client.getPathPrefixes();}。 */
         private List<String> pathPrefixes = new ArrayList<>();
 
+        /**
+         * 判断该客户端是否是未匹配具体前缀时的兜底项。
+         * <p>例：{@code new FeignAuthProperties.Client().isDefaultClient()} 返回 {@code true}。
+         * @return 未配置任何路径前缀时返回 {@code true}
+         */
         public boolean isDefaultClient() {
             return this.pathPrefixes == null || this.pathPrefixes.isEmpty();
         }

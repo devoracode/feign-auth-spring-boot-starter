@@ -42,6 +42,7 @@ final class TokenRequestContentTypeResolver {
 		this.objectMapper = objectMapper;
 	}
 
+	/** 解析静态或动态请求头设置的 Content-Type；缺省用 JSON，不支持的值判为配置错误。 */
 	ContentType resolve(HttpHeaders headers) {
 		String configured = headers.getFirst(HttpHeaders.CONTENT_TYPE);
 		if (StringUtils.isBlank(configured)) {
@@ -68,6 +69,7 @@ final class TokenRequestContentTypeResolver {
 		return contentType;
 	}
 
+	/** 用 UTF-8 编码表单；JSON 优先采用声明的字符集，未声明时回退到 UTF-8。 */
 	HttpEntity buildEntity(ContentType contentType, Map<String, String> parameters) {
 		if (ContentType.APPLICATION_FORM_URLENCODED.getMimeType().equalsIgnoreCase(contentType.getMimeType())) {
 			List<NameValuePair> pairs = new ArrayList<>();
@@ -79,6 +81,7 @@ final class TokenRequestContentTypeResolver {
 				: contentType.withCharset(StandardCharsets.UTF_8));
 	}
 
+	/** 将取号参数序列化为 JSON，失败时转换为取号异常。 */
 	private String writeJson(Map<String, String> parameters) {
 		try {
 			return this.objectMapper.writeValueAsString(parameters);

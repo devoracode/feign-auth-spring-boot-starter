@@ -22,6 +22,13 @@ final class OAuth2AccessTokenRedisSerializer implements RedisSerializer<OAuth2Ac
 	private final ObjectMapper objectMapper = new ObjectMapper()
 			.addMixIn(OAuth2AccessToken.class, IgnoreTypeMetadataMixin.class);
 
+	/**
+	 * 以固定的令牌对象格式写出 JSON，不附带类名元数据。
+	 * <p>例：{@code byte[] json = serializer.serialize(token)}。
+	 * @param token 待写入的令牌
+	 * @return JSON 字节；空令牌写为空数组
+	 * @throws SerializationException 令牌无法写成 JSON
+	 */
 	@Override
 	public byte[] serialize(OAuth2AccessToken token) throws SerializationException {
 		if (token == null) {
@@ -35,6 +42,13 @@ final class OAuth2AccessTokenRedisSerializer implements RedisSerializer<OAuth2Ac
 		}
 	}
 
+	/**
+	 * 将 JSON 读取为固定的令牌类型，忽略旧条目中的类名元数据。
+	 * <p>例：{@code OAuth2AccessToken token = serializer.deserialize(json)}。
+	 * @param bytes 缓存的 JSON 字节
+	 * @return 反序列化的令牌；空输入返回 {@code null}
+	 * @throws SerializationException 非法 JSON 或不兼容的令牌字段
+	 */
 	@Override
 	public OAuth2AccessToken deserialize(byte[] bytes) throws SerializationException {
 		if (bytes == null || bytes.length == 0) {

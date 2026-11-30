@@ -45,24 +45,46 @@ import java.util.List;
 @EnableConfigurationProperties(FeignAuthProperties.class)
 public class FeignAuthAutoConfiguration {
 
+    /**
+     * 在没有自定义匹配器时注册基于配置的服务匹配器。
+     * <p>例：在 Spring 上下文中通过 {@code context.getBean(ServiceMatcher.class)} 获取。
+     * @param properties 已绑定的鉴权配置
+     * @return 服务匹配器
+     */
     @Bean
     @ConditionalOnMissingBean
     public ServiceMatcher serviceMatcher(FeignAuthProperties properties) {
         return new ServiceMatcher(properties);
     }
 
+    /**
+     * 在没有自定义匹配器时注册 OAuth2 客户端路由策略。
+     * <p>例：{@code context.getBean(OAuth2ClientMatcher.class)}。
+     * @return OAuth2 客户端匹配器
+     */
     @Bean
     @ConditionalOnMissingBean
     public OAuth2ClientMatcher oAuth2ClientMatcher() {
         return new OAuth2ClientMatcher();
     }
 
+    /**
+     * 在容器未提供 Jackson 映射器时提供默认实例。
+     * <p>例：{@code context.getBean(ObjectMapper.class)}。
+     * @return 默认 JSON 映射器
+     */
     @Bean
     @ConditionalOnMissingBean
     public ObjectMapper objectMapper() {
         return new ObjectMapper();
     }
 
+    /**
+     * 使用容器中的可选定制器组装业务与取号请求的头管理器。
+     * <p>例：{@code context.getBean(HeaderManager.class)}。
+     * @param customizersProvider 定制器列表的提供者
+     * @return 头管理器
+     */
     @Bean
     @ConditionalOnMissingBean
     public HeaderManager headerManager(ObjectProvider<List<HeaderCustomizer>> customizersProvider) {
@@ -70,6 +92,11 @@ public class FeignAuthAutoConfiguration {
         return new HeaderManager(customizers);
     }
 
+    /**
+     * 在使用本地缓存且未提供自定义存储时注册进程内令牌缓存。
+     * <p>例：使用 {@code feign-auth.cache.provider=local} 时，通过 {@code context.getBean(TokenStore.class)} 获取。
+     * @return 本地令牌缓存
+     */
     @Bean
     @ConditionalOnMissingBean(TokenStore.class)
     @ConditionalOnProperty(prefix = "feign-auth.cache", name = "provider", havingValue = "local",
@@ -78,6 +105,11 @@ public class FeignAuthAutoConfiguration {
         return new LocalTokenStore();
     }
 
+    /**
+     * 在使用本地缓存且未提供自定义锁时注册进程内分段锁。
+     * <p>例：使用 {@code feign-auth.cache.provider=local} 时，通过 {@code context.getBean(LockProvider.class)} 获取。
+     * @return 本地锁提供者
+     */
     @Bean
     @ConditionalOnMissingBean(LockProvider.class)
     @ConditionalOnProperty(prefix = "feign-auth.cache", name = "provider",
@@ -86,6 +118,7 @@ public class FeignAuthAutoConfiguration {
         return new LocalLockProvider();
     }
 
+    /** 生成 Redis 装配不完整时带有排查方向的启动错误。 */
     private static String redisCacheNotAvailable() {
         return "FeignAuth: feign-auth.cache.provider=redis but no RedisConnectionFactory is available in the"
             + " context; add spring-boot-starter-data-redis and configure spring.redis.*, or set"
@@ -101,6 +134,13 @@ public class FeignAuthAutoConfiguration {
     @ConditionalOnClass(RedisConnectionFactory.class)
     static class RedisCacheConfiguration {
 
+        /**
+         * 在选择 Redis 存储且未提供自定义存储时创建共享令牌缓存。
+         * <p>例：配置 Redis 连接与 {@code feign-auth.cache.provider=redis} 后，使用 {@code context.getBean(TokenStore.class)}。
+         * @param redisConnectionFactory Redis 连接工厂
+         * @param properties 已绑定的鉴权配置
+         * @return Redis 令牌缓存
+         */
         @Bean
         @ConditionalOnMissingBean(TokenStore.class)
         @ConditionalOnBean(RedisConnectionFactory.class)
@@ -110,6 +150,13 @@ public class FeignAuthAutoConfiguration {
             return new RedisTokenStore(redisConnectionFactory, properties.getCache().getRedis());
         }
 
+        /**
+         * 在选择 Redis 存储且未提供自定义锁时，按连接工厂和锁配置组装分布式锁。
+         * <p>例：配置 Redis 连接与 {@code feign-auth.cache.provider=redis} 后，使用 {@code context.getBean(LockProvider.class)}。
+         * @param redisConnectionFactory Redis 连接工厂
+         * @param properties 已绑定的鉴权配置
+         * @return Redis 锁提供者
+         */
         @Bean
         @ConditionalOnMissingBean(LockProvider.class)
         @ConditionalOnBean(RedisConnectionFactory.class)
@@ -127,6 +174,7 @@ public class FeignAuthAutoConfiguration {
     @ConditionalOnMissingBean(TokenFetcher.class)
     static class TokenFetcherConfiguration {
 
+        /** 组装由容器管理、在关闭上下文时释放连接池的取号客户端。 */
         @Bean
         @ConditionalOnMissingBean
         OAuth2TokenRequestClient oAuth2TokenRequestClient(ObjectMapper objectMapper, HeaderManager headerManager,

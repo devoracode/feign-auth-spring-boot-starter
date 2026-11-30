@@ -8,7 +8,7 @@ import java.util.Collections;
 import java.util.Map;
 
 /**
- * OAuth2 令牌请求场景下传给 {@link HeaderCustomizer} 的不可变上下文对象。
+ * OAuth2 取号请求传给 {@link HeaderCustomizer} 的上下文；字段引用固定，参数暴露为只读视图。
  *
  * @author Wenjie Liu
  * @since 1.14.0
@@ -18,12 +18,16 @@ import java.util.Map;
 @EqualsAndHashCode
 public final class TokenRequestContext {
 
+	/** 逻辑服务名。例：{@code context.getServiceName()}。 */
 	private final String serviceName;
 
+	/** 取号对应的服务配置。例：{@code context.getService().getBaseUrl()}。 */
 	private final FeignAuthProperties.Service service;
 
+	/** 已选中的客户端配置。例：{@code context.getClient().getId()}。 */
 	private final FeignAuthProperties.Client client;
 
+	/** 只读参数视图，可能含凭据，不应整体记录。例：{@code context.getParameters().get("grant_type")}。 */
 	private final Map<String, String> parameters;
 
 	public TokenRequestContext(String serviceName, FeignAuthProperties.Service service,

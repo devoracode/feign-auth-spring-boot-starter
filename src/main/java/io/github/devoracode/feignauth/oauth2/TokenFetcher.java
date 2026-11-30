@@ -58,9 +58,12 @@ public class TokenFetcher {
 
 	/**
 	 * 返回给定服务与请求路径对应的有效 OAuth2 访问令牌。
+	 * <p>例：{@code String token = fetcher.getToken("orders", "/orders/42")}。
 	 * @param serviceName 逻辑服务名
 	 * @param requestPath 用于 Client 匹配的路径，不含服务 {@code base-url} 的基础目录
 	 * @return 非空的访问令牌
+	 * @throws FeignAuthConfigurationException 服务或客户端的鉴权配置非法
+	 * @throws FeignAuthTokenException 取号或锁操作失败
 	 */
 	public String getToken(String serviceName, String requestPath) {
 		FeignAuthProperties.Service service = getRequiredService(serviceName);
@@ -77,9 +80,12 @@ public class TokenFetcher {
 	 * 使按给定请求路径选定的已缓存 OAuth2 访问令牌失效。
 	 * <p>同一缓存键在 30 秒冷却期内重复调用会被抑制，以防止持续 401
 	 * 场景下反复清缓存、刷新令牌并轰击 IdP。
+	 * <p>例：{@code boolean removed = fetcher.invalidateToken("orders", "/orders/42")}。
 	 * @param serviceName 逻辑服务名
 	 * @param requestPath 与取令牌时相同的 Client 匹配路径，不含服务 {@code base-url} 的基础目录
-	 * @return 当缓存令牌被移除时返回 {@code true}；处于冷却期或未命中缓存时返回 {@code false}
+	 * @return 成功移除时返回 {@code true}；非 OAuth2、处于冷却期或未命中时返回 {@code false}
+	 * @throws FeignAuthConfigurationException 服务不存在或客户端路由配置非法
+	 * @throws FeignAuthTokenException 缓存驱逐失败
 	 */
 	public boolean invalidateToken(String serviceName, String requestPath) {
 		FeignAuthProperties.Service service = getRequiredService(serviceName);
@@ -138,6 +144,7 @@ public class TokenFetcher {
 
 	/**
 	 * 选择与给定请求路径最匹配的 OAuth2 Client。
+	 * <p>例：{@code fetcher.resolveClient("orders", service, "/reports/daily")}。
 	 * @param serviceName 逻辑服务名
 	 * @param service 服务配置
 	 * @param requestPath 用于 Client 匹配的路径，不含服务 {@code base-url} 的基础目录
@@ -148,6 +155,7 @@ public class TokenFetcher {
 		return this.clientMatcher.match(serviceName, service, requestPath);
 	}
 
+	/** 按逻辑名称查找服务；找不到时立即报告配置错误。 */
 	private FeignAuthProperties.Service getRequiredService(String serviceName) {
 		Map<String, FeignAuthProperties.Service> services = this.properties.getServices();
 		FeignAuthProperties.Service service = services == null ? null : services.get(serviceName);
@@ -157,6 +165,7 @@ public class TokenFetcher {
 		return service;
 	}
 
+	/** 在进入锁前后各检查一次缓存，只在两次都未命中时取号并写回。 */
 	private String getCachedOrFetch(String serviceName, FeignAuthProperties.Service service,
 			FeignAuthProperties.Client client) {
 		String cacheKey = buildCacheKey(serviceName, client);
@@ -183,6 +192,7 @@ public class TokenFetcher {
 				});
 	}
 
+	/** 生成取号、缓存驱逐和加锁共用的逻辑键，Redis 前缀由相应实现添加。 */
 	private static String buildCacheKey(String serviceName, FeignAuthProperties.Client client) {
 		return serviceName + ":" + Objects.toString(client.getId(), "");
 	}

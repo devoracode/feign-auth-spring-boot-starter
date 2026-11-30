@@ -45,6 +45,7 @@ final class TokenEndpointWarnings {
 		}
 	}
 
+	/** 判断给定主机是否符合取号告警使用的本地回环地址规则。 */
 	private static boolean isLoopbackHost(String host) {
 		if (host == null) {
 			return false;

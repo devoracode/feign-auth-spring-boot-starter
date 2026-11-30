@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 三阶段 header 注入管线的中心协调器。
+ * 业务请求与取号请求的静态、动态请求头组装器。
  *
  * <p>Feign 业务请求路径与 OAuth2 令牌请求路径共用此类，
  * 以确保行为一致并提供单一扩展点。
@@ -27,8 +27,7 @@ import java.util.Map;
  *       当 header 名相同时，它们可以覆盖静态配置的值。</li>
  * </ol>
  *
- * <p>对于业务请求，最终的 {@link HttpHeaders} 由调用方合并进 Feign 的
- * {@link RequestTemplate}；对于令牌请求，{@link HttpHeaders} 对象会被直接传入 HTTP entity。
+ * <p>业务请求的请求头由本类合并进 {@link RequestTemplate}；令牌请求的请求头交由 HTTP 客户端设置。
  *
  * @author Wenjie Liu
  * @since 1.14.0
@@ -54,6 +53,7 @@ public class HeaderManager {
 	 * <p>阶段 1 读取 {@code FeignAuthProperties.Auth.getRequestHeaders()} 中的映射。
 	 * 阶段 2 对每个匹配的定制器调用
 	 * {@link HeaderCustomizer#customize(RequestContext, HttpHeaders)}。
+	 * <p>例：{@code manager.applyRequestHeaders("orders", service, "/v1/orders", template)}。
 	 *
 	 * @param serviceName 逻辑服务名
 	 * @param service 服务配置
@@ -102,13 +102,13 @@ public class HeaderManager {
 	 * <p>阶段 1 读取 {@code FeignAuthProperties.Auth.getTokenRequestHeaders()} 中的映射。
 	 * 阶段 2 对每个匹配的定制器调用
 	 * {@link HeaderCustomizer#customize(TokenRequestContext, HttpHeaders)}。
+	 * <p>例：{@code HttpHeaders headers = manager.buildTokenHeaders("orders", service, client, parameters)}。
 	 *
 	 * @param serviceName 逻辑服务名
 	 * @param service 服务配置
 	 * @param client 正在为其申请令牌的 OAuth2 Client
 	 * @param parameters 解析后的令牌请求参数（按字段名映射）
-	 * @return 装配完成的 {@link HttpHeaders}（不包含 Content-Type；
-	 *         调用方需要自行设置）
+	 * @return 装配完成的请求头；保留显式配置或定制器设置的 Content-Type，不设置默认值
 	 */
 	public HttpHeaders buildTokenHeaders(String serviceName, FeignAuthProperties.Service service,
 			FeignAuthProperties.Client client, Map<String, String> parameters) {
@@ -131,6 +131,7 @@ public class HeaderManager {
 
 	// ── 内部辅助方法 ─────────────────────────────────────────────────────
 
+	/** 写入静态头，忽略空白头名和 {@code null} 值。 */
 	private static void applyStaticHeaders(Map<String, String> staticHeaders, HttpHeaders target) {
 		if (staticHeaders == null || staticHeaders.isEmpty()) {
 			return;
@@ -142,6 +143,7 @@ public class HeaderManager {
 		});
 	}
 
+	/** 仅执行支持该服务的定制器；失败时记录上下文并保留原异常。 */
 	private void invokeCustomizer(HeaderCustomizer customizer, String serviceName,
 			FeignAuthProperties.Service service, Runnable action) {
 		try {

@@ -45,6 +45,7 @@ public class ServiceMatcher {
 
 	/**
 	 * 解析应当处理给定请求的配置服务。
+	 * <p>例：{@code ResolvedService result = matcher.match("https://api.example.com", "/v1/orders")}。
 	 * @param baseUrl Feign 请求的有效基础 URL
 	 * @param requestPath 归一化后的请求路径
 	 * @return 解析得到的服务；若没有服务匹配则返回 {@code null}
@@ -191,6 +192,7 @@ public class ServiceMatcher {
 		return computed;
 	}
 
+	/** 按路径段边界剥离服务基础路径；范围外为 {@code null}，恰好命中基础路径时为根路径。 */
 	private static String relativePathWithinBase(String requestPath, String basePath) {
 		if (basePath.isEmpty()) {
 			return StringUtils.defaultString(requestPath);
@@ -204,6 +206,7 @@ public class ServiceMatcher {
 		return requestPath.charAt(basePath.length()) == '/' ? requestPath.substring(basePath.length()) : null;
 	}
 
+	/** API Key 比较服务前缀，OAuth2 比较非默认客户端前缀；均返回最长命中的长度。 */
 	private static int bestPrefixMatchLength(FeignAuthProperties.Auth auth, AuthType authType, String requestPath) {
 		if (StringUtils.isBlank(requestPath)) {
 			return 0;

@@ -83,11 +83,14 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 	}
 
 	/**
-	 * 为给定服务与 Client 请求新的 OAuth2 访问令牌。
+	 * 不查询缓存，为给定服务和客户端直接请求新的 OAuth2 访问令牌。
+	 * <p>例：{@code OAuth2AccessToken token = tokenClient.requestToken("orders", service, client)}。
 	 * @param serviceName 逻辑服务名
 	 * @param service 服务配置
 	 * @param client OAuth2 客户端凭证
 	 * @return 装配完成的访问令牌
+	 * @throws FeignAuthConfigurationException 端点、客户端凭证或请求格式配置非法
+	 * @throws FeignAuthTokenException HTTP 请求失败或响应无法解析为有效令牌
 	 */
 	public OAuth2AccessToken requestToken(String serviceName, FeignAuthProperties.Service service,
 			FeignAuthProperties.Client client) {
@@ -118,6 +121,7 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		throw new FeignAuthConfigurationException("Unsupported OAuth2 token method: " + auth.getMethod());
 	}
 
+	/** 将指定参数编码进查询串；按认证模式决定是否另加 Basic 头。 */
 	private OAuth2AccessToken requestTokenByGet(String serviceName, FeignAuthProperties.Service service,
 			FeignAuthProperties.Auth auth, FeignAuthProperties.Client client, Map<String, String> parameters,
 			boolean credentialsInParameters) {
@@ -141,6 +145,7 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		return execute(request, auth);
 	}
 
+	/** 按 Content-Type 编码请求体；按认证模式决定是否另加 Basic 头。 */
 	private OAuth2AccessToken requestTokenByPost(String serviceName, FeignAuthProperties.Service service,
 			FeignAuthProperties.Auth auth, FeignAuthProperties.Client client, Map<String, String> parameters,
 			boolean credentialsInParameters) {
@@ -213,6 +218,7 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		return uri;
 	}
 
+	/** 限量读取响应并交给解析器；请求失败不透传可能含凭证的底层消息，响应总会尝试关闭。 */
 	private OAuth2AccessToken execute(HttpUriRequest request, FeignAuthProperties.Auth auth) {
 		CloseableHttpResponse response = null;
 		try {
@@ -252,6 +258,7 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		}
 	}
 
+	/** 逐项传递多值请求头，保留每个配置或定制的值。 */
 	private static void copyHeaders(HttpHeaders source, HttpUriRequest target) {
 		source.forEach((name, values) -> {
 			for (String value : values) {
@@ -260,12 +267,17 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		});
 	}
 
-	// 容器（@Bean 推断 destroyMethod）或调用方显式关闭；CloseableHttpClient.close() 会一并关闭连接池
+	/**
+	 * 关闭 HTTP 客户端及其连接池；Spring 管理的实例由容器在关闭时调用。
+	 * <p>例：手工管理生命周期时，在最后一次请求完成后调用 {@code tokenClient.close()}。
+	 * @throws IOException HTTP 客户端关闭失败
+	 */
 	@Override
 	public void close() throws IOException {
 		this.httpClient.close();
 	}
 
+	/** 创建带池化连接和有限超时的客户端，并禁止自动重试与携带凭证的重定向。 */
 	private static CloseableHttpClient createHttpClient(FeignAuthProperties.Http http) {
 		PoolingHttpClientConnectionManager connectionManager = new PoolingHttpClientConnectionManager();
 		connectionManager.setMaxTotal(http.getMaxTotal());

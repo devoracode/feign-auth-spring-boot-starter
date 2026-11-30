@@ -35,6 +35,7 @@ public class RedisTokenStore implements TokenStore {
         this.keyPrefix = redis.getKeyPrefix();
     }
 
+    /** 创建使用字符串键、固定类型令牌 JSON 的独立模板。 */
     private static RedisTemplate<String, Object> buildTemplate(RedisConnectionFactory connectionFactory) {
         RedisTemplate<String, Object> template = new RedisTemplate<>();
         template.setConnectionFactory(connectionFactory);
@@ -53,6 +54,10 @@ public class RedisTokenStore implements TokenStore {
         return this.redisTemplate;
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>Redis 按键 TTL 清理过期数据；读取到无法反序列化或类型不匹配的条目时尝试将其删除。
+     */
     @Override
     public OAuth2AccessToken get(String key) {
         String fullKey = keyPrefix + TOKEN_SUFFIX + key;
@@ -81,6 +86,10 @@ public class RedisTokenStore implements TokenStore {
         return null;
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>写入令牌并同步设置 Redis 键 TTL；不合法的非正 TTL 按 1 秒处理。
+     */
     @Override
     public void put(String key, OAuth2AccessToken token) {
         // SETEX 拒绝 ttl <= 0，因此回退到最短的合法过期时间
@@ -88,6 +97,7 @@ public class RedisTokenStore implements TokenStore {
         redisTemplate.opsForValue().set(keyPrefix + TOKEN_SUFFIX + key, token, ttl, TimeUnit.SECONDS);
     }
 
+    /** {@inheritDoc} */
     @Override
     public boolean remove(String key) {
         // 与 RedisLockProvider 一致的兜底：模板由使用方注入，Boolean 结果可能为 null，拆箱前挡掉

@@ -96,6 +96,7 @@ final class FeignAuthStatusHandler {
 		return remoteFailure(methodKey, errorResponse, serviceName, status);
 	}
 
+	/** 为异常重建大小受限的正文，复用已读预览，避免再次消费响应流。 */
 	private static Response boundedResponse(Response response, BodyPreview bodyPreview) {
 		if (response.body() == null) {
 			return response;
@@ -104,6 +105,7 @@ final class FeignAuthStatusHandler {
 		return response.toBuilder().body(preview.bytes).build();
 	}
 
+	/** 保留至多 64 KiB，并探测是否到达正文末尾；读取失败时保留已读字节并标记为不完整。 */
 	private static BodyPreview readBody(Response.Body body) {
 		ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 		boolean complete = false;
@@ -127,6 +129,7 @@ final class FeignAuthStatusHandler {
 		return new BodyPreview(buffer.toByteArray(), complete);
 	}
 
+	/** 仅当 HTTP 状态未命中且 OAuth2 服务显式配置业务状态路径时，才为过期检测读取正文。 */
 	private boolean needResponseBodyCheck(ResolvedService resolved, AuthType authType, int status) {
 		FeignAuthProperties.Auth auth = authOf(resolved);
 		if (auth == null) {
@@ -140,6 +143,7 @@ final class FeignAuthStatusHandler {
 				&& StringUtils.isNotBlank(auth.getResponseStatusField());
 	}
 
+	/** 优先匹配 HTTP 状态，再检查完整正文的业务状态；均未命中时返回 {@code null}。 */
 	private Integer detectExpiredTokenStatus(ResolvedService resolved, int status, byte[] bodyBytes) {
 		FeignAuthProperties.Auth auth = authOf(resolved);
 		// 首先检查 HTTP 状态码
@@ -175,6 +179,7 @@ final class FeignAuthStatusHandler {
 		return null;
 	}
 
+	/** 沿点分隔的字段路径读取数字或可解析的整数字符串，字段缺失或解析失败时返回 {@code null}。 */
 	private Integer parseJsonField(String jsonBody, String fieldPath) {
 		if (StringUtils.isBlank(jsonBody) || StringUtils.isBlank(fieldPath)) {
 			return null;
@@ -208,6 +213,7 @@ final class FeignAuthStatusHandler {
 		return null;
 	}
 
+	/** 按匹配到的缓存键驱逐令牌，只有实际驱逐成功才向 Feign 发出重试信号。 */
 	private Exception handleExpiredToken(String methodKey, Response response, ResolvedService resolved,
 			ResolvedRequest request, Integer detectedStatus, BodyPreview bodyPreview) {
 
@@ -239,10 +245,12 @@ final class FeignAuthStatusHandler {
 				FeignException.errorStatus(methodKey, response));
 	}
 
+	/** 组装包含逻辑服务名、状态和排查提示的异常消息。 */
 	private static String failureMessage(String serviceName, int status, String advice) {
 		return "FeignAuth: service '" + serviceName + "' returned " + status + ", " + advice;
 	}
 
+	/** 对常见的远端状态码给出排查提示，其他状态按是否为服务端错误归类。 */
 	private static String adviceFor(int status) {
 		switch (status) {
 		case 401:
@@ -259,6 +267,7 @@ final class FeignAuthStatusHandler {
 		}
 	}
 
+	/** 仅对已匹配到鉴权配置的服务检查令牌过期状态。 */
 	private static boolean isExpiredTokenStatus(FeignAuthProperties.Auth auth, int status) {
 		return auth != null && auth.isExpiredTokenStatus(status);
 	}
@@ -272,6 +281,7 @@ final class FeignAuthStatusHandler {
 		return resolved.getService().getAuth();
 	}
 
+	/** 安全解析匹配服务的鉴权类型，允许未匹配或缺少鉴权配置。 */
 	private static AuthType authTypeOf(ResolvedService resolved) {
 		FeignAuthProperties.Auth auth = authOf(resolved);
 		return (auth == null) ? null : AuthType.from(auth.getType());
@@ -302,6 +312,7 @@ final class FeignAuthStatusHandler {
 			this.requestPath = requestPath;
 		}
 
+		/** 从发送后的最终 URL 提取路由信息；解析失败时记日志并回退到普通错误处理。 */
 		static ResolvedRequest from(Request request, WarnThrottle warnings) {
 			if (request == null || StringUtils.isBlank(request.url())) {
 				return null;

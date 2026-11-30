@@ -18,8 +18,10 @@ import java.net.URI;
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 final class UrlParts {
 
+	/** 请求的协议、主机和显式端口。例：{@code parts.getBaseUrl()}。 */
 	private final String baseUrl;
 
+	/** 已归一化的原始路径，不含查询参数。例：{@code parts.getRequestPath()}。 */
 	private final String requestPath;
 
 	/**

@@ -15,7 +15,7 @@ import java.nio.charset.StandardCharsets;
  * 取号响应正文的读取器：按固定上限读取字节，再按响应声明的字符集解码。
  *
  * <p>上限 {@value #MAX_RESPONSE_BODY_BYTES} 字节按实际读到的字节判定，绝不按对方声明的
- * Content-Length 预分配缓冲；读满上限即停并标记截断，未读完的正文留在流上，响应关闭时连接直接丢弃。</p>
+ * Content-Length 预分配缓冲；检测到超过上限时只保留允许的字节并标记截断，由调用方关闭响应。</p>
  *
  * @author Wenjie Liu
  * @since 2.0.0
@@ -28,7 +28,7 @@ final class TokenResponseBodyReader {
 	private TokenResponseBodyReader() {
 	}
 
-	// 读满上限即停：未读完的正文留在流上，响应关闭时连接直接丢弃
+	/** 读取并解码有限的正文前缀，检测是否超限，但不负责关闭输入流。 */
 	static ResponseBody readBody(InputStream in, Charset charset) throws IOException {
 		// 与原先的 EntityUtils.toString 保持同样的容忍：null 内容流按空正文处理
 		if (in == null) {

@@ -56,11 +56,23 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         this.properties = properties;
     }
 
+    /**
+     * 提供 Spring 拦截器排序所用的最低优先级。
+     * <p>例：{@code interceptor.getOrder() == Ordered.LOWEST_PRECEDENCE}。
+     * @return 最低优先级的排序值
+     */
     @Override
     public int getOrder() {
         return Ordered.LOWEST_PRECEDENCE;
     }
 
+    /**
+     * 根据模板当前的实际目标注入鉴权头和服务自定义头；重放时会先清理本拦截器此前写入的头。
+     * <p>例：对已设置 Feign target 的模板调用 {@code interceptor.apply(template)}。
+     * @param template 即将发送的请求模板；为 {@code null} 或缺少 Feign target 时不注入
+     * @throws FeignAuthConfigurationException 目标或鉴权配置非法，或注入过程中请求目标被修改
+     * @throws FeignAuthTokenException OAuth2 令牌获取失败
+     */
     @Override
     public void apply(RequestTemplate template) {
         if (template == null) {
@@ -129,6 +141,7 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         }
     }
 
+    /** 优先使用绝对目标，否则在模板副本上按 Feign 规则拼接请求地址。 */
     private static UrlParts resolveDestination(RequestTemplate template, String templatePath, String defaultUrl) {
         try {
             String requestUrl = (defaultUrl == null) ? templatePath
@@ -139,6 +152,7 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         }
     }
 
+    /** 应用自定义头并跟踪这次写入的鉴权头及发生变化的头，供后续清理。 */
     private void applyAndTrackRequestHeaders(RequestTemplate template, ResolvedService resolved, String requestPath,
                                              String authHeader) {
         Map<String, Collection<String>> before = template.headers();
@@ -157,6 +171,7 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         }
     }
 
+    /** 清除本拦截器为当前模板登记的头，避免重放时继续携带旧凭证。 */
     private void removeInjectedHeaders(RequestTemplate template) {
         Set<String> headers = this.injectedHeaders.remove(template);
         if (headers != null) {
@@ -166,6 +181,7 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
 
     /**
      * 解析应当处理给定请求的配置服务。
+     * <p>例：{@code interceptor.matchService("https://api.example.com", "/v1/orders")}。
      *
      * @param baseUrl     Feign target 的基础 URL
      * @param requestPath 归一化后的请求路径
@@ -175,6 +191,7 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         return this.serviceMatcher.match(baseUrl, requestPath);
     }
 
+    /** 校验并注入静态 API Key，返回写入的头名以便清理。 */
     private String applyApiKey(RequestTemplate template, ResolvedService resolved, FeignAuthProperties.Auth auth,
                                String requestPath) {
         if (StringUtils.isBlank(auth.getValue())) {
@@ -191,6 +208,7 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         return headerName;
     }
 
+    /** 按服务内路径取令牌并注入鉴权头；已分类的配置与取号异常会原样传播。 */
     private String applyOAuth2(RequestTemplate template, ResolvedService resolved, FeignAuthProperties.Auth auth,
                                String requestPath) {
         Assert.notNull(this.tokenFetcher, "tokenFetcher must not be null for OAuth2 services");
@@ -218,17 +236,19 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         return headerName;
     }
 
+    /** 取凭证前缀；未配置时返回空串，避免拼接出字面量 {@code null}。 */
     private static String prefix(FeignAuthProperties.Auth auth) {
         String prefix = auth.getTokenPrefix();
         return StringUtils.defaultString(prefix);
     }
 
-    // header() 是追加语义，且 Feign 重试时会在同一个 template 上重新执行拦截器，因此先清除同名 header。
+    /** 先清除同名头再写入新值，避免 Feign 重放在旧头后追加。 */
     private static void setHeader(RequestTemplate template, String name, String value) {
         template.header(name);
         template.header(name, value);
     }
 
+    /** 为匹配失败生成服务名和 base-url 摘要，不读取鉴权字段。 */
     private String describeConfiguredServices() {
         Map<String, FeignAuthProperties.Service> services = this.properties.getServices();
         if (services == null || services.isEmpty()) {

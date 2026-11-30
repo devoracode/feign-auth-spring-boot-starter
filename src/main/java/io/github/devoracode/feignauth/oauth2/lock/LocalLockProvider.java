@@ -6,6 +6,7 @@ import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import java.util.concurrent.Callable;
 import java.util.concurrent.locks.ReentrantLock;
 
+/** 使用固定数量的分段锁协调同一进程内的并发刷新。 */
 public class LocalLockProvider implements LockProvider {
 
     // 固定的分段数避免了无上限的按 key 锁对象，以及可能在他方仍持有锁时
@@ -20,6 +21,11 @@ public class LocalLockProvider implements LockProvider {
         }
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>不同键可能落在同一分段；回调退出时释放该分段的锁。
+     * @throws FeignAuthTokenException 回调抛出未分类的异常
+     */
     @Override
     public <T> T execute(String key, Callable<T> callable) {
         ReentrantLock lock = this.stripes[stripeIndex(key)];
@@ -35,9 +41,9 @@ public class LocalLockProvider implements LockProvider {
         }
     }
 
+    /** 将键映射到固定分段，用位掩码规避 {@code Math.abs(Integer.MIN_VALUE)} 仍为负数的问题。 */
     private static int stripeIndex(String key) {
         int hash = key == null ? 0 : key.hashCode();
-        // Math.abs(Integer.MIN_VALUE) 结果仍为负数，因此改用位掩码
         return (hash & 0x7fffffff) % STRIPE_COUNT;
     }
 

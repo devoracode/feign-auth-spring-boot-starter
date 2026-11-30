@@ -23,6 +23,13 @@ public class FeignAuthErrorDecoder implements ErrorDecoder {
         this.statusHandler = new FeignAuthStatusHandler(serviceMatcher, tokenFetcher, objectMapper);
     }
 
+    /**
+     * 将 Feign 错误响应转换为异常；识别到令牌过期且成功驱逐缓存时返回可重试异常。
+     * <p>例：{@code Exception failure = decoder.decode("OrderClient#list()", response)}。
+     * @param methodKey Feign 客户端方法标识
+     * @param response 远端错误响应
+     * @return 交给 Feign 抛出或判断是否重放的异常
+     */
     @Override
     public Exception decode(String methodKey, Response response) {
         return this.statusHandler.handle(methodKey, response);

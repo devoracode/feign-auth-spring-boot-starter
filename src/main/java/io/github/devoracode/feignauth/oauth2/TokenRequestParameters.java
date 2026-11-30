@@ -21,6 +21,7 @@ final class TokenRequestParameters {
 	private TokenRequestParameters() {
 	}
 
+	/** 生成包含凭据的初始参数；默认与自定义字段名采用各自的授权模式写入规则。 */
 	static Map<String, String> build(FeignAuthProperties.Auth auth, FeignAuthProperties.Client client) {
 		FeignAuthProperties.RequestFields fields = auth.getRequestFields();
 		Map<String, String> parameters = new HashMap<>();
@@ -43,10 +44,12 @@ final class TokenRequestParameters {
 		parameters.remove(clientSecretField(fields));
 	}
 
+	/** 取配置的客户端 ID 字段名，仅在未指定时回退到协议默认值。 */
 	private static String clientIdField(FeignAuthProperties.RequestFields fields) {
 		return StringUtils.defaultString(fields.getClientId(), "client_id");
 	}
 
+	/** 取配置的客户端密钥字段名，仅在未指定时回退到协议默认值。 */
 	private static String clientSecretField(FeignAuthProperties.RequestFields fields) {
 		return StringUtils.defaultString(fields.getClientSecret(), "client_secret");
 	}

@@ -5,10 +5,15 @@ import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+/** 进程内令牌缓存，读取时惰性清理已过期条目。 */
 public class LocalTokenStore implements TokenStore {
 
     private final Map<String, OAuth2AccessToken> cache = new ConcurrentHashMap<>();
 
+    /**
+     * {@inheritDoc}
+     * <p>读取时按令牌的绝对过期时间判断并清理过期条目。
+     */
     @Override
     public OAuth2AccessToken get(String key) {
         OAuth2AccessToken token = cache.get(key);
@@ -19,11 +24,13 @@ public class LocalTokenStore implements TokenStore {
         return token;
     }
 
+    /** {@inheritDoc} */
     @Override
     public void put(String key, OAuth2AccessToken token) {
         cache.put(key, token);
     }
 
+    /** {@inheritDoc} */
     @Override
     public boolean remove(String key) {
         return cache.remove(key) != null;
