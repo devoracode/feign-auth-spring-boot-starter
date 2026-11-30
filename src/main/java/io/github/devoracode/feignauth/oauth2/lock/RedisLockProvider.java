@@ -16,20 +16,22 @@ import java.util.concurrent.TimeUnit;
 public class RedisLockProvider implements LockProvider {
 
     private static final String LOCK_SUFFIX = "lock:";
-    private static final int DEFAULT_MAX_RETRIES = 60;
     private static final long DEFAULT_RETRY_INTERVAL_MS = 200;
-    private static final long DEFAULT_LOCK_TTL_SECONDS = 30;
 
     private static final String UNLOCK_SCRIPT =
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
     private final StringRedisTemplate redisTemplate;
     private final String keyPrefix;
+    private final int maxRetries;
+    private final long lockTtlSeconds;
     private final DefaultRedisScript<Long> unlockScript;
 
     public RedisLockProvider(StringRedisTemplate redisTemplate, FeignAuthProperties.Redis redis) {
         this.redisTemplate = redisTemplate;
         this.keyPrefix = redis.getKeyPrefix();
+        this.maxRetries = redis.getLockMaxRetries();
+        this.lockTtlSeconds = redis.getLockTtlSeconds();
         this.unlockScript = new DefaultRedisScript<>(UNLOCK_SCRIPT, Long.class);
     }
 
@@ -42,7 +44,7 @@ public class RedisLockProvider implements LockProvider {
 
         try {
             while (!tryLock(lockKey, requestId)) {
-                if (retryCount++ >= DEFAULT_MAX_RETRIES) {
+                if (retryCount++ >= maxRetries) {
                     throw new FeignAuthTokenException("Failed to acquire lock for key: " + key);
                 }
                 Thread.sleep(DEFAULT_RETRY_INTERVAL_MS);
@@ -63,14 +65,14 @@ public class RedisLockProvider implements LockProvider {
                 } catch (Exception ex) {
                     // 绝不掩盖原本的执行结果；锁本身会随 TTL 自动过期。
                     log.warn("FeignAuth [redis-lock] unlock failed for key: {}, lock will expire after {}s",
-                            key, DEFAULT_LOCK_TTL_SECONDS, ex);
+                            key, lockTtlSeconds, ex);
                 }
             }
         }
     }
 
     private boolean tryLock(String lockKey, String requestId) {
-        Boolean success = redisTemplate.opsForValue().setIfAbsent(lockKey, requestId, DEFAULT_LOCK_TTL_SECONDS, TimeUnit.SECONDS);
+        Boolean success = redisTemplate.opsForValue().setIfAbsent(lockKey, requestId, lockTtlSeconds, TimeUnit.SECONDS);
         return Boolean.TRUE.equals(success);
     }
 

@@ -14,6 +14,8 @@ feign-auth:
 
     redis:
       key-prefix: "feign-auth:token:"
+      lock-max-retries: 8
+      lock-ttl-seconds: 45
 
   services:
     measure:

@@ -42,7 +42,7 @@ public class FeignAuthProperties implements InitializingBean {
     public void afterPropertiesSet() {
         validateHttp(this.getHttp());
         validateCacheProvider(this.getCache());
-        validateKeyPrefix(this.getCache().getRedis());
+        validateRedis(this.getCache().getRedis());
         if (this.services != null) {
             this.services.forEach(FeignAuthProperties::validateService);
         }
@@ -56,10 +56,15 @@ public class FeignAuthProperties implements InitializingBean {
         requirePositive("feign-auth.http.default-max-per-route", http.getDefaultMaxPerRoute());
     }
 
-    private static void validateKeyPrefix(Redis redis) {
+    private static void validateRedis(Redis redis) {
         if (redis.getKeyPrefix() == null) {
             throw invalid("feign-auth.cache.redis.key-prefix", null, "must not be null");
         }
+        int maxRetries = redis.getLockMaxRetries();
+        if (maxRetries < 0) {
+            throw invalid("feign-auth.cache.redis.lock-max-retries", maxRetries, "must not be negative");
+        }
+        requirePositive("feign-auth.cache.redis.lock-ttl-seconds", redis.getLockTtlSeconds());
     }
 
     /**
@@ -143,7 +148,7 @@ public class FeignAuthProperties implements InitializingBean {
         }
     }
 
-    private static void requirePositive(String key, int value) {
+    private static void requirePositive(String key, long value) {
         if (value <= 0) {
             throw invalid(key, value, "must be greater than 0");
         }
@@ -204,6 +209,10 @@ public class FeignAuthProperties implements InitializingBean {
     public static class Redis {
 
         private String keyPrefix = "feign-auth:";
+
+        private int lockMaxRetries = 60;
+
+        private long lockTtlSeconds = 30L;
 
     }
 

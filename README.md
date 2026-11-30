@@ -376,6 +376,8 @@ feign-auth:                          # 根键，顶格
     provider: local
     redis:
       key-prefix: "feign-auth:"
+      lock-max-retries: 60
+      lock-ttl-seconds: 30
   http:                              # 全局
     connect-timeout: 5s
     connection-request-timeout: 5s
@@ -540,6 +542,8 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 |---|---|---|---|
 | `provider` | String | `local` | 缓存与锁的实现：`local` 或 `redis`（忽略大小写） |
 | `redis.key-prefix` | String | `feign-auth:` | Redis 键前缀；不能为 `null` |
+| `redis.lock-max-retries` | int | `60` | 获取 Redis 锁失败后的最大重试次数；`0` 表示只尝试一次 |
+| `redis.lock-ttl-seconds` | long | `30` | 成功获取 Redis 锁后的租期，单位为秒；必须大于 `0` |
 
 `feign-auth.cache.provider` 只接受 `local` 与 `redis`（**不区分大小写**，与 Spring `@ConditionalOnProperty` 的匹配口径一致）；拼错或配成空值时启动即抛 `FeignAuthConfigurationException` 并给出实际值。否则两组 Bean 的装配条件都不成立，报错只会指向「没有 RedisConnectionFactory」这一与根因无关的方向。
 
@@ -582,6 +586,8 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `feign-auth.http.default-max-per-route` | > 0 |
 | `feign-auth.cache.provider` | `local` / `redis`（忽略大小写） |
 | `feign-auth.cache.redis.key-prefix` | 非 null |
+| `feign-auth.cache.redis.lock-max-retries` | ≥ 0 |
+| `feign-auth.cache.redis.lock-ttl-seconds` | > 0 |
 | `feign-auth.services.<name>.auth.expire-ahead-seconds` | ≥ 0 |
 | `feign-auth.services.<name>.auth.token-expires-in-seconds` | 若设置则 > 0 |
 | `feign-auth.services.<name>.auth.expired-token-statuses` | 不含 null；未配 `response-status-field` 时每项必须在 100–599 |
@@ -1112,11 +1118,11 @@ feign-auth:
 - 固定 64 个锁分段（**常量**），无动态锁映射表，不存在清理竞态
 - 不同 key 哈希到同一分段时会共享锁，仅影响并发度，不影响正确性
 
-**Redis 锁参数**（内置默认值）：
+**Redis 锁参数**（配置位于 `feign-auth.cache.redis`，仅影响内置 Redis 锁）：
 
-- 锁超时时间：30 秒
-- 重试间隔：200 毫秒
-- 最大重试次数：60 次（约 12 秒），仍失败抛 `Failed to acquire lock for key: <key>`
+- 锁租期 `lock-ttl-seconds`：默认 30 秒，从成功获取锁开始计时，不是令牌的缓存 TTL
+- 重试间隔固定为 200 毫秒
+- 最大重试次数 `lock-max-retries`：默认 60 次，不含首次尝试。默认的重试休眠累计 12 秒，不含 Redis 命令耗时；仍未获取到锁则抛 `Failed to acquire lock for key: <key>`
 - 解锁采用 Lua 脚本原子操作（比对持有者标识后再 `DEL`），避免并发竞态、不会误删他人的锁
 - 仅在成功获取锁后执行解锁；解锁失败只记 WARN，锁会随 TTL 过期
 
@@ -1782,6 +1788,8 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | `feign-auth.fail-on-no-match` | `true` |
 | `feign-auth.cache.provider` | `local` |
 | `feign-auth.cache.redis.key-prefix` | `feign-auth:` |
+| `feign-auth.cache.redis.lock-max-retries` | `60` |
+| `feign-auth.cache.redis.lock-ttl-seconds` | `30` |
 | `feign-auth.http.connect-timeout` | `5s` |
 | `feign-auth.http.connection-request-timeout` | `5s` |
 | `feign-auth.http.socket-timeout` | `10s` |

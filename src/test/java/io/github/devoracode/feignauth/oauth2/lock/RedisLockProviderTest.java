@@ -4,6 +4,8 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -19,6 +21,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -40,6 +43,26 @@ class RedisLockProviderTest {
 				.thenReturn(true);
 
 		assertThat(this.provider.execute("svc:client", () -> "token")).isEqualTo("token");
+		verify(this.valueOperations).setIfAbsent(eq("feign-auth:lock:svc:client"), anyString(),
+				eq(30L), eq(TimeUnit.SECONDS));
+	}
+
+	@ParameterizedTest
+	@ValueSource(ints = {0, 1})
+	void respectsConfiguredLockTtlAndRetryLimit(int maxRetries) {
+		FeignAuthProperties.Redis redis = new FeignAuthProperties.Redis();
+		redis.setLockMaxRetries(maxRetries);
+		redis.setLockTtlSeconds(45L);
+		RedisLockProvider configuredProvider = new RedisLockProvider(this.redisTemplate, redis);
+		when(this.redisTemplate.opsForValue()).thenReturn(this.valueOperations);
+		when(this.valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class)))
+				.thenReturn(false, false, true);
+
+		assertThatThrownBy(() -> configuredProvider.execute("svc:client", () -> "token"))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessage("Failed to acquire lock for key: svc:client");
+		verify(this.valueOperations, times(maxRetries + 1)).setIfAbsent(eq("feign-auth:lock:svc:client"),
+				anyString(), eq(45L), eq(TimeUnit.SECONDS));
 	}
 
 	@Test

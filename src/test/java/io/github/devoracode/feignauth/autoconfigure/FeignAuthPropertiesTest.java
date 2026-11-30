@@ -31,7 +31,10 @@ class FeignAuthPropertiesTest {
 
 		// 全局项现在直接挂在 feign-auth 下，缩进写错会静默绑不上并保持默认值
 		assertThat(properties.getCache().getProvider()).isEqualTo("redis");
-		assertThat(properties.getCache().getRedis().getKeyPrefix()).isEqualTo("feign-auth:token:");
+		FeignAuthProperties.Redis redis = properties.getCache().getRedis();
+		assertThat(redis.getKeyPrefix()).isEqualTo("feign-auth:token:");
+		assertThat(redis.getLockMaxRetries()).isEqualTo(8);
+		assertThat(redis.getLockTtlSeconds()).isEqualTo(45L);
 
 		FeignAuthProperties.Auth measureAuth = properties.getServices().get("measure").getAuth();
 		assertThat(measureAuth.getType()).isEqualTo("oauth2");
@@ -54,7 +57,10 @@ class FeignAuthPropertiesTest {
 
 	@Test
 	void defaultsPassStartupValidation() {
-		new FeignAuthProperties().afterPropertiesSet();
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.afterPropertiesSet();
+		assertThat(properties.getCache().getRedis().getLockMaxRetries()).isEqualTo(60);
+		assertThat(properties.getCache().getRedis().getLockTtlSeconds()).isEqualTo(30L);
 	}
 
 	@Test
@@ -174,6 +180,23 @@ class FeignAuthPropertiesTest {
 		FeignAuthProperties properties = new FeignAuthProperties();
 		properties.getCache().getRedis().setKeyPrefix(null);
 		assertThatThrownBy(properties::afterPropertiesSet).hasMessageContaining("feign-auth.cache.redis.key-prefix");
+	}
+
+	@Test
+	void redisLockSettingsAreValidatedAtStartup() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		FeignAuthProperties.Redis redis = properties.getCache().getRedis();
+		redis.setLockMaxRetries(-1);
+		assertThatThrownBy(properties::afterPropertiesSet).isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.cache.redis.lock-max-retries");
+
+		redis.setLockMaxRetries(0);
+		redis.setLockTtlSeconds(0L);
+		assertThatThrownBy(properties::afterPropertiesSet).isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.cache.redis.lock-ttl-seconds");
+
+		redis.setLockTtlSeconds(1L);
+		properties.afterPropertiesSet();
 	}
 
 	@Test

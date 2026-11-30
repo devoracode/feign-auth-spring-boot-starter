@@ -171,6 +171,18 @@
       "defaultValue": "feign-auth:"
     },
     {
+      "name": "feign-auth.cache.redis.lock-max-retries",
+      "type": "java.lang.Integer",
+      "description": "Maximum number of Redis lock acquisition retries after the initial attempt. Use 0 to attempt once without retrying.",
+      "defaultValue": 60
+    },
+    {
+      "name": "feign-auth.cache.redis.lock-ttl-seconds",
+      "type": "java.lang.Long",
+      "description": "Redis lock lease duration in seconds. Must be greater than 0.",
+      "defaultValue": 30
+    },
+    {
       "name": "feign-auth.fail-on-no-match",
       "type": "java.lang.Boolean",
       "description": "When true (default), a request whose URL/path matches no configured service fails fast with FeignAuthConfigurationException. When false, a WARN is logged and the request is sent without auth headers. Services matched by base URL but carrying invalid auth config always fail fast regardless of this flag.",
