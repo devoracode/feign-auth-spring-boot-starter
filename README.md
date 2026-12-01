@@ -1099,9 +1099,9 @@ feign-auth:
 - 利用 Redis TTL 自动过期机制，多实例共享 Token，避免重复获取
 - 使用 `provider: redis` 需自行声明 `org.springframework.boot:spring-boot-starter-data-redis`（starter 对它的依赖是 `optional`，不会传递进来），再配置 Redis 连接（`spring.redis.*` 等）使容器中存在 `RedisConnectionFactory`；只用 `provider: local` 时无需任何 Redis 依赖，classpath 上也不会出现 Spring Data Redis
 - 容器内**没有** `RedisConnectionFactory` 时（依赖被排除、`RedisAutoConfiguration` 被 exclude 等），启动即抛 `FeignAuthConfigurationException` 并在信息里点名 `feign-auth.cache.provider=redis` 与两种修法（补 Redis 配置或改回 `local`），不再是一句看不出根因的 `NoSuchBeanDefinitionException: TokenStore`
-- 存储格式：键为纯 String（见 [5.7](#57-cache) 的 Key 格式表），值为**固定类型的 JSON**（只含 `accessToken` / `ttl` / `expireAt` 三个字段，不带任何类型元数据），由 starter 自建的 `RedisTemplate`（`StringRedisSerializer` 键 + 令牌专用 JSON 序列化器值）读写，**不借用**容器中已有的 `RedisTemplate` / `StringRedisTemplate` 及其序列化器，因此使用方或其他组件的序列化配置不会破坏令牌读写
+- 存储格式：键为纯 String（见 [5.7](#57-cache) 的 Key 格式表），值为**固定类型的 JSON**（只含 `accessToken` / `ttl` / `expireAt` 三个字段，不带任何类型元数据），由 starter 自建的 `StringRedisTemplate`（键值均为 `StringRedisSerializer`）读写，令牌 JSON 经内部 `JsonUtils`（固定配置的 `ObjectMapper`）序列化与反序列化，**不借用**容器中已有的 `RedisTemplate` / `StringRedisTemplate` Bean 及其序列化器，因此使用方或其他组件的序列化配置不会破坏令牌读写
 - 令牌条目不写 `@class` 之类的类型信息，读取时也**不以值里的类名决定实例化哪个类**：即使 Redis 被第三方写入（共享实例、弱口令、与其他业务共库等），恶意载荷也只会被拒绝并清理，不会被实例化；早期版本写入的带 `@class` 条目仍可正常读出，无需清缓存
-- 读取到无法反序列化的值或异常类型（旧格式残留、人为改写等）会 WARN 后删除该键，并在下次取号时按当前格式重建
+- 读取到无法反序列化的值（旧格式残留、人为改写、其他业务写入的 JSON 等）会 WARN 后删除该键，并在下次取号时按当前格式重建
 - 排障时可直接 `GET feign-auth:token:{serviceName}:{clientId}` 查看内容。注意该 JSON 内含**令牌明文**，Redis 实例需按敏感数据要求做访问控制与持久化策略
 - 若使用方同时自备 `TokenStore` 与 `LockProvider`，Redis 连接是否存在都不受影响；只自备其一时，另一侧仍按上述规则快速失败。使用方自备 `TokenFetcher` 时本节的两条校验都不参与——此时 starter 的缓存装配整体让位，容器里没有任何组件消费 `TokenStore` / `LockProvider`
 
@@ -1663,7 +1663,7 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `...oauth2.TokenEndpointWarnings` | WARN / DEBUG | 凭证进查询串（每服务一次）、非 HTTPS `token-url`（每服务一次）、Authorization 已配置所以不代发（DEBUG） |
 | `...oauth2.OAuth2TokenRequestClient` | WARN | `Failed to close token response: ...` |
 | `...oauth2.lock.RedisLockProvider` | WARN | 解锁失败，锁会随 TTL 过期 |
-| `...oauth2.store.RedisTokenStore` | WARN | 反序列化失败/值类型异常，已删除坏键 |
+| `...oauth2.store.RedisTokenStore` | WARN | 反序列化失败，已删除坏键 |
 
 Starter 的取号失败日志不会回显端点 URL 或响应正文；这不涵盖 Apache HttpClient 的报文调试日志，生产环境应保持关闭。Redis 中仍存有令牌明文，访问控制需自行保证。
 

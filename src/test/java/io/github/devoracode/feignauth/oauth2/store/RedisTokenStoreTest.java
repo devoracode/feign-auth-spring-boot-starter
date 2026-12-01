@@ -5,94 +5,104 @@ import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
 import lombok.Getter;
 import lombok.Setter;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
-import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
-import org.springframework.data.redis.serializer.RedisSerializer;
 import org.springframework.data.redis.serializer.SerializationException;
+import org.springframework.data.redis.serializer.StringRedisSerializer;
 
-import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RedisTokenStoreTest {
 
 	@Test
+	void builtTemplateUsesStringSerializersForKeyAndValue() {
+		RedisTokenStore store = new RedisTokenStore(mock(RedisConnectionFactory.class),
+				new FeignAuthProperties.Redis());
+
+		assertThat(store.getRedisTemplate()).isInstanceOf(StringRedisTemplate.class);
+		assertThat(store.getRedisTemplate().getKeySerializer()).isInstanceOf(StringRedisSerializer.class);
+		assertThat(store.getRedisTemplate().getValueSerializer()).isInstanceOf(StringRedisSerializer.class);
+	}
+
+	@Test
 	void storedPayloadTypeMetadataDoesNotDriveInstantiation() {
-		RedisTokenStore store = new RedisTokenStore(mock(RedisConnectionFactory.class),
-				new FeignAuthProperties.Redis());
-		RedisSerializer<Object> valueSerializer = valueSerializer(store);
+		ProbeBean.INSTANTIATED.set(false);
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
 		String payload = "{\"@class\":\"" + ProbeBean.class.getName() + "\",\"flagged\":true}";
+		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client")).thenReturn(payload);
+		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
-		Object restored = null;
-		try {
-			valueSerializer.deserialize(payload.getBytes(StandardCharsets.UTF_8));
-		}
-		catch (SerializationException expected) {
-			// 载荷被拒绝即可，重点是不得按其中的类名实例化
-		}
-
-		// Redis 值可被第三方写入时，类型元数据不得决定实例化哪个类
+		// Redis 值可被第三方写入时，类型元数据不得决定实例化哪个类；坏值删除后由下次 put 重建
+		assertThat(store.get("svc:client")).isNull();
 		assertThat(ProbeBean.INSTANTIATED.get()).isFalse();
-		assertThat(restored).isNull();
+		verify(redisTemplate).delete("feign-auth:token:svc:client");
 	}
 
 	@Test
-	void foreignJsonObjectIsRejectedInsteadOfReadAsEmptyToken() {
-		RedisTokenStore store = new RedisTokenStore(mock(RedisConnectionFactory.class),
-				new FeignAuthProperties.Redis());
-		RedisSerializer<Object> valueSerializer = valueSerializer(store);
+	void foreignJsonObjectIsRejectedAndRemovedInsteadOfReadAsEmptyToken() {
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
+		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client")).thenReturn("{\"orderId\":\"A-1\"}");
+		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
-		// 其他业务写在同一 key 上的 JSON 对象必须报错（上层据此 WARN 删除），不能读成字段全空的令牌
-		assertThatThrownBy(
-				() -> valueSerializer.deserialize("{\"orderId\":\"A-1\"}".getBytes(StandardCharsets.UTF_8)))
-				.isInstanceOf(SerializationException.class);
+		// 其他业务写在同一 key 上的 JSON 对象必须报错清理，不能读成字段全空的令牌
+		assertThat(store.get("svc:client")).isNull();
+		verify(redisTemplate).delete("feign-auth:token:svc:client");
 	}
 
 	@Test
-	void valueSerializerWritesNoTypeMetadataAndRoundTripsToken() {
-		RedisTokenStore store = new RedisTokenStore(mock(RedisConnectionFactory.class),
-				new FeignAuthProperties.Redis());
-		RedisSerializer<Object> valueSerializer = valueSerializer(store);
+	void putWritesPlainJsonWithoutTypeMetadataAndRoundTripsThroughGet() {
+		StringRedisTemplate writeTemplate = mockTemplateWithValues();
+		RedisTokenStore writeStore = new RedisTokenStore(writeTemplate, new FeignAuthProperties.Redis());
 
-		byte[] stored = valueSerializer.serialize(token());
-		String json = new String(stored, StandardCharsets.UTF_8);
+		writeStore.put("svc:client", token());
+
+		ArgumentCaptor<String> jsonCaptor = ArgumentCaptor.forClass(String.class);
+		verify(writeTemplate.opsForValue()).set(eq("feign-auth:token:svc:client"), jsonCaptor.capture(),
+				eq(60L), eq(TimeUnit.SECONDS));
+		String json = jsonCaptor.getValue();
 		assertThat(json).doesNotContain("@class");
-		assertThat(valueSerializer.deserialize(stored)).isEqualTo(token());
+
+		StringRedisTemplate readTemplate = mockTemplateWithValues();
+		when(readTemplate.opsForValue().get("feign-auth:token:svc:client")).thenReturn(json);
+		RedisTokenStore readStore = new RedisTokenStore(readTemplate, new FeignAuthProperties.Redis());
+		assertThat(readStore.get("svc:client")).isEqualTo(token());
 	}
 
 	@Test
 	void legacyTypedEntryIsStillReadable() {
-		RedisTokenStore store = new RedisTokenStore(mock(RedisConnectionFactory.class),
-				new FeignAuthProperties.Redis());
-		RedisSerializer<Object> valueSerializer = valueSerializer(store);
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
 		String legacy = "{\"@class\":\"io.github.devoracode.feignauth.oauth2.OAuth2AccessToken\","
 				+ "\"accessToken\":\"t\",\"ttl\":60,\"expireAt\":123}";
+		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client")).thenReturn(legacy);
+		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
-		assertThat(valueSerializer.deserialize(legacy.getBytes(StandardCharsets.UTF_8))).isEqualTo(token());
+		assertThat(store.get("svc:client")).isEqualTo(token());
+		verify(redisTemplate, never()).delete("feign-auth:token:svc:client");
 	}
 
 	@Test
-	void badValueRaisesSerializationExceptionForStoreCleanup() {
-		RedisTokenStore store = new RedisTokenStore(mock(RedisConnectionFactory.class),
-				new FeignAuthProperties.Redis());
-		RedisSerializer<Object> valueSerializer = valueSerializer(store);
+	void badValueIsRemovedForStoreCleanup() {
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
+		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client")).thenReturn("not json");
+		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
-		assertThatThrownBy(
-				() -> valueSerializer.deserialize("not json".getBytes(StandardCharsets.UTF_8)))
-				.isInstanceOf(SerializationException.class);
+		assertThat(store.get("svc:client")).isNull();
+		verify(redisTemplate).delete("feign-auth:token:svc:client");
 	}
 
 	@Test
 	void putFallsBackToOneSecondWhenTtlIsZero() {
-		RedisTemplate<String, Object> redisTemplate = mockTemplateWithValues();
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
 
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 		OAuth2AccessToken token = new OAuth2AccessToken();
@@ -101,14 +111,13 @@ class RedisTokenStoreTest {
 
 		store.put("svc:client", token);
 
-		@SuppressWarnings("unchecked")
-		ValueOperations<String, Object> valueOperations = (ValueOperations<String, Object>) redisTemplate.opsForValue();
-		verify(valueOperations).set(eq("feign-auth:token:svc:client"), eq(token), eq(1L), eq(TimeUnit.SECONDS));
+		verify(redisTemplate.opsForValue()).set(eq("feign-auth:token:svc:client"),
+				eq("{\"accessToken\":\"t\",\"ttl\":0,\"expireAt\":0}"), eq(1L), eq(TimeUnit.SECONDS));
 	}
 
 	@Test
 	void putUsesTokenTtlWhenPositive() {
-		RedisTemplate<String, Object> redisTemplate = mockTemplateWithValues();
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
 
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 		OAuth2AccessToken token = new OAuth2AccessToken();
@@ -117,30 +126,15 @@ class RedisTokenStoreTest {
 
 		store.put("svc:client", token);
 
-		@SuppressWarnings("unchecked")
-		ValueOperations<String, Object> valueOperations = (ValueOperations<String, Object>) redisTemplate.opsForValue();
-		verify(valueOperations).set(eq("feign-auth:token:svc:client"), eq(token), eq(1740L), eq(TimeUnit.SECONDS));
-	}
-
-	@Test
-	void getReturnsNullAndRemovesKeyWhenValueTypeIsForeign() {
-		RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
-		@SuppressWarnings("unchecked")
-		ValueOperations<String, Object> valueOperations = mock(ValueOperations.class);
-		when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-		when(valueOperations.get("feign-auth:token:svc:client")).thenReturn("not-a-token-object");
-
-		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
-
-		assertThat(store.get("svc:client")).isNull();
-		verify(redisTemplate).delete("feign-auth:token:svc:client");
+		verify(redisTemplate.opsForValue()).set(eq("feign-auth:token:svc:client"),
+				eq("{\"accessToken\":\"t\",\"ttl\":1740,\"expireAt\":0}"), eq(1740L), eq(TimeUnit.SECONDS));
 	}
 
 	@Test
 	void getReturnsNullAndRemovesKeyWhenValueFailsToDeserialize() {
-		RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
+		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
 		@SuppressWarnings("unchecked")
-		ValueOperations<String, Object> valueOperations = mock(ValueOperations.class);
+		ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
 		when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 		when(valueOperations.get("feign-auth:token:svc:client")).thenThrow(new SerializationException("bad json"));
 
@@ -151,23 +145,29 @@ class RedisTokenStoreTest {
 	}
 
 	@Test
-	void getReturnsTokenWhenValueTypeMatches() {
-		RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
-		@SuppressWarnings("unchecked")
-		ValueOperations<String, Object> valueOperations = mock(ValueOperations.class);
-		when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-		OAuth2AccessToken token = new OAuth2AccessToken();
-		token.setAccessToken("t");
-		when(valueOperations.get("feign-auth:token:svc:client")).thenReturn(token);
-
+	void getReturnsTokenWhenJsonMatches() {
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
+		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client"))
+				.thenReturn("{\"accessToken\":\"t\",\"ttl\":60,\"expireAt\":123}");
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
-		assertThat(store.get("svc:client")).isSameAs(token);
+		assertThat(store.get("svc:client")).isEqualTo(token());
+	}
+
+	@Test
+	void getReturnsNullWithoutDeletingWhenKeyIsAbsentOrValueIsEmpty() {
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
+		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client")).thenReturn(null, "");
+		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
+
+		assertThat(store.get("svc:client")).isNull();
+		assertThat(store.get("svc:client")).isNull();
+		verify(redisTemplate, never()).delete("feign-auth:token:svc:client");
 	}
 
 	@Test
 	void removeReportsNotRemovedWhenTemplateGivesNullResult() {
-		RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
+		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
 		when(redisTemplate.delete("feign-auth:token:svc:client")).thenReturn(null);
 
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
@@ -177,7 +177,7 @@ class RedisTokenStoreTest {
 
 	@Test
 	void removeReportsRemovedWhenTemplateGivesTrue() {
-		RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
+		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
 		when(redisTemplate.delete("feign-auth:token:svc:client")).thenReturn(Boolean.TRUE);
 
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
@@ -185,17 +185,12 @@ class RedisTokenStoreTest {
 		assertThat(store.remove("svc:client")).isTrue();
 	}
 
-	@SuppressWarnings("unchecked")
-	private static RedisTemplate<String, Object> mockTemplateWithValues() {
-		RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
-		ValueOperations<String, Object> valueOperations = mock(ValueOperations.class);
+	private static StringRedisTemplate mockTemplateWithValues() {
+		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+		@SuppressWarnings("unchecked")
+		ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
 		when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 		return redisTemplate;
-	}
-
-	@SuppressWarnings("unchecked")
-	private static RedisSerializer<Object> valueSerializer(RedisTokenStore store) {
-		return (RedisSerializer<Object>) store.getRedisTemplate().getValueSerializer();
 	}
 
 	private static OAuth2AccessToken token() {
