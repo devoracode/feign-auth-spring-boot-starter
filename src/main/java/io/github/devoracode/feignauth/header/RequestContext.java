@@ -6,6 +6,8 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 
+import java.util.Map;
+
 /**
  * Feign 业务请求传给 {@link HeaderCustomizer} 的上下文；字段引用固定，引用的模板本身仍可变。
  *
@@ -29,6 +31,15 @@ public final class RequestContext {
 
 	/** 原始可变模板；可读取但不应修改请求目标。例：{@code context.getTemplate().queries()}。 */
 	private final RequestTemplate template;
+
+	/**
+	 * 读取模板当前的查询参数。
+	 * <p>例：{@code Map<String, ?> params = context.getQueryParams()}。
+	 * @return 查询参数映射；没有查询参数时返回空映射
+	 */
+	public Map<String, ?> getQueryParams() {
+		return this.template.queries();
+	}
 
 	/**
 	 * 读取模板当前的 HTTP 方法。

@@ -117,6 +117,11 @@ class HeaderManagerTest {
 		assertThat(customizer.capturedRequestContext.getServiceName()).isEqualTo("order-svc");
 		assertThat(customizer.capturedRequestContext.getRequestPath()).isEqualTo("/api/orders/42");
 		assertThat(customizer.capturedRequestContext.getTemplate()).isSameAs(template);
+		assertThat(customizer.capturedRequestContext.getQueryParams()).isEmpty();
+
+		template.query("status", "active", "pending");
+		assertThat(customizer.capturedRequestContext.getQueryParams().get("status"))
+				.isEqualTo(Arrays.asList("active", "pending"));
 	}
 
 	@Test

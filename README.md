@@ -57,7 +57,7 @@ Spring Boot Starter，为 OpenFeign 提供**多服务鉴权自动注入**与**�
 - API Key 鉴权，支持自定义 Header 名与前缀
 - 同一服务可按请求路径前缀匹配不同 OAuth2 Client 凭证
 - 同域名下支持多个服务配置，按最长路径前缀优先匹配 + 兜底
-- `base-url` 按 `scheme://host:port` 归一化匹配（大小写与默认端口无关），配置的路径段自动作为外层前缀参与匹配
+- `base-url` 按 `scheme://host:port` 归一化匹配（协议和主机名忽略大小写，省略端口时使用默认端口）。若配置了非根路径，请求路径必须等于该路径或位于其子路径下；剥离基础路径后再匹配 `path-prefixes` 或走兜底。
 - 自定义 Token 请求字段名（如 `appId` / `appSecret` 替代 `client_id` / `client_secret`）
 - 从 Token 响应中自定义提取字段路径（如 `data.accessToken`），自动解析过期时间
 - Token 过期自动驱逐缓存（默认 HTTP 401 / 421 / 423；同一 `{service}:{client}` 的驱逐有 30 秒冷却）。默认只重试 `GET`、`HEAD`、`OPTIONS`，详见[重试与请求重放](#97-重试与请求重放)。
@@ -944,7 +944,7 @@ public interface HeaderCustomizer {
 
     boolean supports(String serviceName, FeignAuthProperties.Service service);
 
-    /** 业务请求：ctx 提供 requestPath、method、body 和 template */
+    /** 业务请求：ctx 提供 requestPath、queryParams、method、body 和 template */
     default void customize(RequestContext ctx, HttpHeaders headers) {}
 
     /** Token 请求：ctx 提供 client、parameters */
@@ -961,6 +961,7 @@ public interface HeaderCustomizer {
 | `getRequestPath()` | 归一化后的请求路径 |
 | `getMethod()` | HTTP 方法 |
 | `getBody()` | 请求体字节（可能为 null） |
+| `getQueryParams()` | 当前查询参数（`Map<String, ?>`，无查询参数时返回空映射） |
 | `getTemplate()` | 完整 `RequestTemplate`，可读取查询参数及其他请求内容 |
 
 **`TokenRequestContext` 提供：**
@@ -1008,7 +1009,7 @@ public class OrderSignatureCustomizer implements HeaderCustomizer {
 
     @Override
     public void customize(RequestContext ctx, HttpHeaders headers) {
-        String sign = signer.sign(ctx.getRequestPath(), ctx.getTemplate().queries(), ctx.getBody());
+        String sign = signer.sign(ctx.getRequestPath(), ctx.getQueryParams(), ctx.getBody());
         headers.set("X-Timestamp", String.valueOf(System.currentTimeMillis()));
         headers.set("X-Signature", sign);
     }
@@ -1590,7 +1591,7 @@ logging:
 | 一条 `FeignAuth` 日志都没有，对端直接 401 | 没挂 `configuration = FeignClientConfig.class` → 见 [4.2](#42-声明-feignclient) |
 | 抛 `no service config matched` | target 与 `base-url` 对不齐 → 见 [13.2](#132-报错索引) |
 | 有 `fetching new token` 但对端仍 401 | 令牌取到了但 Header 写法不对 → 检查 `token-header` / `token-prefix` |
-| 日志里反复 `fetching new token` + `token eviction suppressed` | 每次调用都被 401 → 令牌被拒，不是 IdP 挂了 |
+| 日志里反复 `fetching new token` + `eviction suppressed by cooldown` | 下游仍报告令牌过期，冷却期内跳过缓存驱逐 → 检查下游为何拒绝令牌 |
 | 启动期就失败 | 配置校验类错误 → 看异常里的配置键名 |
 
 **第 3 步：核对 target**
