@@ -53,8 +53,6 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 
 	private final TokenRequestContentTypeResolver contentTypeResolver;
 
-	private final TokenEndpointWarnings warnings;
-
 	public OAuth2TokenRequestClient(OAuth2TokenResponseParser responseParser, HeaderManager headerManager,
 			ObjectMapper objectMapper, FeignAuthProperties.Http http) {
 		Assert.notNull(responseParser, "responseParser must not be null");
@@ -65,7 +63,6 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		this.responseParser = responseParser;
 		this.headerManager = headerManager;
 		this.contentTypeResolver = new TokenRequestContentTypeResolver(objectMapper);
-		this.warnings = new TokenEndpointWarnings();
 	}
 
 	// 测试缝：连接层可替换，用于验证响应关闭失败不会作废已解析的令牌
@@ -79,7 +76,6 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		this.responseParser = responseParser;
 		this.headerManager = headerManager;
 		this.contentTypeResolver = new TokenRequestContentTypeResolver(objectMapper);
-		this.warnings = new TokenEndpointWarnings();
 	}
 
 	/**
@@ -107,7 +103,9 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		String method = auth.getMethod() == null ? "post" : auth.getMethod().trim().toLowerCase(Locale.ROOT);
 		boolean credentialsInParameters = credentialsInParameters(auth, method);
 		if (credentialsInParameters && "get".equals(method)) {
-			this.warnings.warnCredentialsInQuery(serviceName);
+			// 显式选择 parameters + GET 时 secret 会重新出现在 URL 中：提示凭据正在泄露，便于定位配置来源
+			log.warn("FeignAuth: service '{}' puts credentials in query (parameters+get); prefer basic auth",
+					serviceName);
 		}
 		if (!credentialsInParameters) {
 			TokenRequestParameters.removeClientCredentials(auth, parameters);
@@ -214,7 +212,6 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		catch (URISyntaxException ignored) {
 			throw new FeignAuthConfigurationException("Invalid token-url for service '" + serviceName + "'");
 		}
-		this.warnings.warnIfInsecureTokenUrl(serviceName, uri);
 		return uri;
 	}
 

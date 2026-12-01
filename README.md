@@ -429,7 +429,7 @@ feign-auth:                          # 根键，顶格
 `fail-on-no-match` 的两种行为：
 
 - `true`（默认）：抛出 `FeignAuthConfigurationException`，请求**不会发出**。异常信息里列出当前已配置的服务清单（`名称 -> base-url`）与修正指引。
-- `false`：记录 WARN 后**不带鉴权 Header 放行**。WARN 对同一个 baseUrl 只记一次（后续降级为 DEBUG），去重表最多记住 32 个 key（**常量**）。
+- `false`：每个未匹配的请求记录一条 WARN 后**不带鉴权 Header 放行**。
 
 无论取值如何，**命中了服务但 `auth` 缺失或 `auth.type` 非法时始终快速失败**——这类配置笔误不应静默放行未鉴权请求。
 
@@ -653,7 +653,7 @@ Content-Type: application/json
 - 走 Basic 时只摘掉凭据两个字段（字段名取自 `request-fields`，改名后同样生效），`grant_type` 等其他参数照常发送。
 - 已经在 `token-request-headers` 或 `HeaderCustomizer` 里配置了 `Authorization` 时**以你的配置为准**：starter 不代发凭据（此时凭据也不会出现在参数里），只在 DEBUG 记一条说明。`post` + `auto` 时凭证仍按参数发送，你设置的 `Authorization` 会原样带到取号请求上。
 - Basic 用 UTF-8 编码 `id:secret`（与请求体同口径）。`client_id` 含冒号导致无法构造 Basic 时，抛 `FeignAuthConfigurationException` 并点名该服务，提示改 `client_id` 或退回 `client-authentication: parameters`。
-- 显式选择 `parameters` 且 `method: get` 时，凭据会重新回到 URL 中：starter 不拦阻，但按服务记一次 WARN 说明泄露面，便于定位配置来源。
+- 显式选择 `parameters` 且 `method: get` 时，凭据会重新回到 URL 中：starter 不拦阻，但每次取号记一条 WARN 说明泄露面，便于定位配置来源。
 
 ### 6.3 令牌请求体编码
 
@@ -730,7 +730,7 @@ Token request failed: 403
 
 ### 6.6 凭据与传输安全
 
-**`token-url` 请使用 HTTPS**。配成明文 `http://` 时，`client_secret` 与返回的 access token 都明文过网，同网段中间人可直接取走；客户端凭证一旦泄露，等价于该 Client 的全部权限。starter 会在首次取号时按服务记一次 WARN，只显示服务名，不打印 `token-url`；回环地址（`localhost`、`127.*`、`::1`）视为本地开发用法不提示。生产环境仍须自行确认 `token-url` 为 HTTPS，且未放宽证书校验——WARN 只是提醒，starter 不会拒发请求。
+**`token-url` 请使用 HTTPS**。配成明文 `http://` 时，`client_secret` 与返回的 access token 都明文过网，同网段中间人可直接取走；客户端凭证一旦泄露，等价于该 Client 的全部权限。starter 对明文端点**不告警也不拦阻**，`token-url` 的协议只能由配置自行保证。生产环境须自行确认 `token-url` 为 HTTPS，且未放宽证书校验。
 
 > **已知边界**：`token-url` 缺少协议名时，错误形态取决于写法（首段是否含冒号）——
 > - 写成 `127.0.0.1:8080/oauth/token`（首段含冒号）：URI 解析直接失败，GET/POST 都在请求期抛 `FeignAuthConfigurationException: Invalid token-url for service '...'`；
@@ -1482,7 +1482,7 @@ auth:
   token-url: http://localhost:8080/oauth/token
 ```
 
-回环地址（`localhost`、`127.*`、`::1`）不会触发非 HTTPS 的 WARN；仍建议生产使用 HTTPS。
+本地开发用明文 `http://` 回环地址不会被拦阻，也不会因此告警；仍建议生产使用 HTTPS。
 
 **迁移期允许未匹配请求放行**：
 
@@ -1491,7 +1491,7 @@ feign-auth:
   fail-on-no-match: false
 ```
 
-仅建议在灰度/迁移期使用：未匹配的请求会**不带任何鉴权头**发出，日志每个 baseUrl 只提醒一次。
+仅建议在灰度/迁移期使用：未匹配的请求会**不带任何鉴权头**发出，每个未匹配请求都会记一条 WARN。
 
 ### 11.4 定制
 
@@ -1656,12 +1656,11 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 |---|---|---|
 | `...feign.FeignAuthRequestInterceptor` | DEBUG | 每个请求注入了哪个 Header（不含令牌值） |
 | `...feign.FeignAuthRequestInterceptor` | ERROR | 取号失败 |
-| `...feign.FeignAuthRequestInterceptor` | WARN | `fail-on-no-match=false` 时未匹配服务（每 baseUrl 一次） |
-| `...feign.FeignAuthStatusHandler` | WARN | 令牌过期驱逐/冷却、读取响应体失败、URL 解析失败（每 URL 一次） |
+| `...feign.FeignAuthRequestInterceptor` | WARN | `fail-on-no-match=false` 时未匹配服务（每个请求一条） |
+| `...feign.FeignAuthStatusHandler` | WARN | 令牌过期驱逐/冷却、读取响应体失败、URL 解析失败（每个响应一条） |
 | `...oauth2.TokenFetcher` | INFO | `fetching new token`、`token evicted` |
 | `...oauth2.TokenFetcher` | WARN | 冷却期内驱逐被抑制 |
-| `...oauth2.TokenEndpointWarnings` | WARN / DEBUG | 凭证进查询串（每服务一次）、非 HTTPS `token-url`（每服务一次）、Authorization 已配置所以不代发（DEBUG） |
-| `...oauth2.OAuth2TokenRequestClient` | WARN | `Failed to close token response: ...` |
+| `...oauth2.OAuth2TokenRequestClient` | WARN / DEBUG | `Failed to close token response: ...`、凭证进查询串（每次取号）、Authorization 已配置所以不代发（DEBUG） |
 | `...oauth2.lock.RedisLockProvider` | WARN | 解锁失败，锁会随 TTL 过期 |
 | `...oauth2.store.RedisTokenStore` | WARN | 反序列化失败，已删除坏键 |
 
@@ -1754,8 +1753,8 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 
 ### 15.7 其它可观察变化
 
-- 两条取号安全告警的 logger 名改为 `io.github.devoracode.feignauth.oauth2.TokenEndpointWarnings`；按 logger 名调级或路由的配置需同步。
-- 非 HTTPS `token-url` 的 WARN 去重键加入服务名（同服务多 Client 仍只一条）。
+- 「凭据进查询串」告警不再去重：每次取号各记一条 WARN（此前按服务只记一次），文案与 logger 名均与 1.19.0 相同。「非 https `token-url`」告警自 2.0.0 起移除，明文端点不再有任何日志提示。
+- 移除热路径 WARN 去重：`fail-on-no-match: false` 时「未匹配到服务」与「请求 URL 无法解析」两类 WARN 改回每个请求一条，不再压成 `DEBUG`。
 - `PathUtils` 新增公共 API `parseBaseUrl` / `BaseUrlParts`；既有方法签名与语义不变。
 
 ---
@@ -1822,7 +1821,6 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | 本地锁分段数 | `64` | `LocalLockProvider` |
 | Redis 锁 TTL / 重试 | `30` 秒 / `200ms` × `60` | `RedisLockProvider` |
 | 默认 Retryer | 仅 `GET`、`HEAD`、`OPTIONS`；最多 `2` 次尝试，初始退避参数 `100ms`，等待上限 `1s` | `SafeMethodRetryer` |
-| WARN 去重表上限 | `32` 个 key | `WarnThrottle` |
 | URL 派生值缓存上限 | `256` 条 | `ServiceMatcher` |
 | Token 字段查找顺序 | `access_token` → `accessToken` → `token` | `OAuth2TokenResponseParser` |
 | 过期时间字段查找顺序 | `expires_in` → `expiresIn` → `expire_in` → `expireIn` | `OAuth2TokenResponseParser` |
@@ -1865,7 +1863,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | BOM | 一份「版本清单」依赖，import 之后其它依赖不用逐个写版本号 | [3.2](#32-gradle) |
 | optional 依赖 | 不向下传递的依赖：Redis 与 feign-core 都是 optional，需要你自己声明 | [2](#2-环境要求) |
 | 启动期 / 请求期 | 启动期失败 = 应用起不来；请求期失败 = 能启动，用到才报错。两者的排查方式不同 | [5.9](#59-校验时机矩阵) |
-| 明文 / HTTPS | `http://` 下密钥与令牌在网络上是可读的；`token-url` 非 HTTPS 时 starter 会告警 | [6.6](#66-凭据与传输安全)、[14](#14-生产就绪检查清单) |
+| 明文 / HTTPS | `http://` 下密钥与令牌在网络上是可读的；starter 不检查协议、也不告警 | [6.6](#66-凭据与传输安全)、[14](#14-生产就绪检查清单) |
 | nonce / HMAC 签名 | 某些对端要求每次请求带一次性随机数与签名，只能自己实现 `HeaderCustomizer` | [8.3](#83-动态-headerheadercustomizer-接口) |
 
 ---

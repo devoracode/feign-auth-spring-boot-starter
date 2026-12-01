@@ -400,9 +400,9 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	@Test
-	void parametersModePutsCredentialsBackIntoTheQueryAndWarnsOnce() {
-		// 这条 WARN 由 TokenEndpointWarnings 发出，logger 名跟着协作类走
-		LogCaptures logs = LogCaptures.attach(TokenEndpointWarnings.class);
+	void parametersModePutsCredentialsBackIntoTheQueryAndWarnsEveryFetch() {
+		// 这条 WARN 直接记在客户端 logger 下
+		LogCaptures logs = LogCaptures.attach(OAuth2TokenRequestClient.class);
 		try {
 			AtomicReference<RecordedRequest> recorded = recordTokenRequests();
 
@@ -418,7 +418,8 @@ class OAuth2TokenRequestClientTest {
 			assertThat(recorded.get().query).contains("client_secret=secret");
 			assertThat(recorded.get().authorization).isNull();
 			assertThat(logs.contains(Level.WARN, "puts credentials in query")).isTrue();
-			assertThat(logs.count(Level.WARN)).isEqualTo(1L);
+			// 不再按服务去重：每次取号都提醒，配置一直明文就一直在日志里可见
+			assertThat(logs.count(Level.WARN)).isEqualTo(2L);
 		}
 		finally {
 			logs.detach();
@@ -520,29 +521,21 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	@Test
-	void insecureTokenUrlWarnsOncePerServiceAndStaysQuietOnLoopback() {
-		// 去重键与这条 WARN 都在 TokenEndpointWarnings 里，按客户端实例隔离
-		LogCaptures logs = LogCaptures.attach(TokenEndpointWarnings.class);
+	void insecureTokenUrlStaysSilentAndNeverAppearsInLogs() {
+		// 非 https 的 token-url 不再告警：明文端点是否可用由配置者自行判断，取号成功与否不受协议影响
+		LogCaptures logs = LogCaptures.attach(OAuth2TokenRequestClient.class);
 		try {
 			OAuth2TokenRequestClient client = clientReturning(null, new IOException());
-			FeignAuthProperties.Service first = service(
-					"http://user:test-url-marker@192.0.2.1:9/token?key=test-url-marker#test-url-marker");
-			FeignAuthProperties.Service sameAuthority = service("http://192.0.2.1:9/token");
-			FeignAuthProperties.Service otherAuthority = service("http://192.0.2.2:9/token");
 
-			// 去重键含服务名：同一个 authority 下的两个服务各提醒一次（否则第二个服务的配置无从定位），
-			// 同一服务反复取号只提醒一次
-			probeTokenRequest(client, "alpha", first);
-			probeTokenRequest(client, "beta", sameAuthority);
-			probeTokenRequest(client, "gamma", otherAuthority);
-			probeTokenRequest(client, "gamma", otherAuthority);
-			assertThat(logs.count(Level.WARN)).isEqualTo(3L);
-			assertThat(logs.contains(Level.WARN, "token-url of service 'beta' is not https")).isTrue();
-			assertThat(logs.contains(Level.WARN, "test-url-marker")).isFalse();
-
-			// 本地开发的明文回环地址是正常用法，不该刷 WARN
+			probeTokenRequest(client, "alpha",
+					service("http://user:test-url-marker@192.0.2.1:9/token?key=test-url-marker#test-url-marker"));
+			probeTokenRequest(client, "beta", service("http://192.0.2.1:9/token"));
 			probeTokenRequest(client, "loopback", service(this.tokenUrl));
-			assertThat(logs.count(Level.WARN)).isEqualTo(3L);
+
+			assertThat(logs.count(Level.WARN)).isZero();
+			// 兜住取号链路上的任何日志级别：带凭证的 token-url 不得原文出现在日志里
+			assertThat(logs.contains(Level.WARN, "test-url-marker")).isFalse();
+			assertThat(logs.contains(Level.DEBUG, "test-url-marker")).isFalse();
 		}
 		finally {
 			logs.detach();
