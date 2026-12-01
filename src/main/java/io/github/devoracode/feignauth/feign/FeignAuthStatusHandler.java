@@ -44,9 +44,6 @@ final class FeignAuthStatusHandler {
 
 	private final ErrorDecoder defaultErrorDecoder = new ErrorDecoder.Default();
 
-	// URL 解析失败通常来自同一个客户端方法，每次重试都提醒一次毫无增量信息，同一 URL 只提醒一次
-	private final WarnThrottle urlParseWarnings = new WarnThrottle();
-
 	FeignAuthStatusHandler(ServiceMatcher serviceMatcher, TokenFetcher tokenFetcher, ObjectMapper objectMapper) {
 		Assert.notNull(serviceMatcher, "serviceMatcher must not be null");
 		Assert.notNull(tokenFetcher, "tokenFetcher must not be null");
@@ -72,7 +69,7 @@ final class FeignAuthStatusHandler {
 		}
 
 		int status = response.status();
-		ResolvedRequest request = ResolvedRequest.from(response.request(), this.urlParseWarnings);
+		ResolvedRequest request = ResolvedRequest.from(response.request());
 		ResolvedService resolved = (request != null)
 				? this.serviceMatcher.match(request.getBaseUrl(), request.getRequestPath()) : null;
 		// 认证类型只解析一次：下面的判定原本会把 isOAuth2() 连调三次，每次都重扫一遍枚举
@@ -303,8 +300,8 @@ final class FeignAuthStatusHandler {
 			this.requestPath = requestPath;
 		}
 
-		/** 从发送后的最终 URL 提取路由信息；解析失败时记日志并回退到普通错误处理。 */
-		static ResolvedRequest from(Request request, WarnThrottle warnings) {
+		/** 从发送后的最终 URL 提取路由信息；解析失败时记 WARN 并回退到普通错误处理。 */
+		static ResolvedRequest from(Request request) {
 			if (request == null || StringUtils.isBlank(request.url())) {
 				return null;
 			}
@@ -316,11 +313,8 @@ final class FeignAuthStatusHandler {
 				// 最终 URL 无法解析（如路径里含未编码的空格/非 ASCII 字面量）时，不能把一次正常的 4xx
 				// 变成解析异常：返回 null 走「未匹配服务」分支，仍会抛出 FeignAuthTokenException，
 				// 只是不做令牌驱逐与重放
-				if (warnings.shouldWarn(request.url())) {
-					log.warn("FeignAuth: cannot parse request url '{}' for expired-token check: {}; warned once",
-							request.url(), ex.getMessage());
-				} else if (log.isDebugEnabled()) {
-					log.debug("FeignAuth: cannot parse request url '{}' for expired-token check: {}",
+				if (log.isWarnEnabled()) {
+					log.warn("FeignAuth: cannot parse request url '{}' for expired-token check: {}",
 							request.url(), ex.getMessage());
 				}
 				return null;

@@ -40,9 +40,6 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
 
     private final FeignAuthProperties properties;
 
-    // 未匹配到服务时每个请求都会走到这里（fail-on-no-match=false 是使用方的显式选择），同一 baseUrl 只提醒一次
-    private final WarnThrottle noMatchWarnings = new WarnThrottle();
-
     private final Map<RequestTemplate, Set<String>> injectedHeaders = Collections.synchronizedMap(new WeakHashMap<>());
 
     public FeignAuthRequestInterceptor(ServiceMatcher serviceMatcher, TokenFetcher tokenFetcher,
@@ -100,11 +97,8 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
                         + " treated as an outer prefix for path matching)"
                         + "; set feign-auth.fail-on-no-match=false to send unmatched requests without auth headers");
             }
-            if (this.noMatchWarnings.shouldWarn(baseUrl)) {
-                log.warn("FeignAuth: no service matched for baseUrl={}, path={}; sending without auth (warned once)",
-                    baseUrl, requestPath);
-            } else if (log.isDebugEnabled()) {
-                log.debug("FeignAuth: no service matched for baseUrl={}, path={}; sending without auth",
+            if (log.isWarnEnabled()) {
+                log.warn("FeignAuth: no service matched for baseUrl={}, path={}; sending without auth",
                     baseUrl, requestPath);
             }
             return;

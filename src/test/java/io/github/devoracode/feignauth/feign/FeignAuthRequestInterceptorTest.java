@@ -226,7 +226,7 @@ class FeignAuthRequestInterceptorTest {
 	}
 
 	@Test
-	void noMatchWarningIsLoggedOncePerBaseUrlAndLaterOccurrenceDropsToDebug() {
+	void everyUnmatchedRequestLogsAWarnWithoutThrottling() {
 		FeignAuthProperties properties = new FeignAuthProperties();
 		properties.setFailOnNoMatch(false);
 		FeignAuthRequestInterceptor interceptor = new FeignAuthRequestInterceptor(
@@ -241,9 +241,11 @@ class FeignAuthRequestInterceptorTest {
 			warnings.detach();
 		}
 
-		// 未匹配请求每个都会走到这里，同一 baseUrl 只提醒一次；换个 baseUrl 仍是新的一次提醒
-		assertThat(warnings.count(Level.WARN)).isEqualTo(2);
-		assertThat(warnings.count(Level.DEBUG)).isEqualTo(1);
+		// 未匹配请求不再按 baseUrl 去重：每个请求都记一条 WARN，也不降级为 DEBUG
+		assertThat(warnings.count(Level.WARN)).isEqualTo(3);
+		assertThat(warnings.count(Level.DEBUG)).isZero();
+		assertThat(warnings.contains(Level.WARN, "sending without auth")).isTrue();
+		assertThat(warnings.contains(Level.WARN, "warned once")).isFalse();
 	}
 		
 	private static FeignAuthRequestInterceptor interceptorWith(FeignAuthProperties.Service service,

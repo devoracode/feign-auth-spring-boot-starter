@@ -118,7 +118,7 @@ class FeignAuthErrorDecoderTest {
 	}
 
 	@Test
-	void unparsableRequestUrlWarnsOnceThenDropsToDebug() {
+	void unparsableRequestUrlWarnsOnEveryAttempt() {
 		FeignAuthProperties properties = new FeignAuthProperties();
 		properties.setServices(new LinkedHashMap<>());
 		properties.getServices().put("measure", oauth2Service("https://api.service-a.com",
@@ -137,9 +137,11 @@ class FeignAuthErrorDecoderTest {
 			warnings.detach();
 		}
 
-		// 同一个无法解析的 URL 每次重试都会走到这里，只提醒一次；异常行为不受影响
-		assertThat(warnings.count(Level.WARN)).isEqualTo(1);
-		assertThat(warnings.count(Level.DEBUG)).isEqualTo(1);
+		// 无法解析的 URL 不再按 URL 去重：每个到达的响应都记一条 WARN，也不降级为 DEBUG
+		assertThat(warnings.count(Level.WARN)).isEqualTo(2);
+		assertThat(warnings.count(Level.DEBUG)).isZero();
+		assertThat(warnings.contains(Level.WARN, "cannot parse request url")).isTrue();
+		assertThat(warnings.contains(Level.WARN, "warned once")).isFalse();
 	}
 
 	@Test
