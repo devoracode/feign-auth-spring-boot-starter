@@ -42,14 +42,23 @@ public class RedisTokenStore implements TokenStore {
 
     /**
      * {@inheritDoc}
-     * <p>Redis 按键 TTL 清理过期数据；读取到无法反序列化的条目时尝试将其删除。
+     * <p>Redis 按键 TTL 清理过期数据；读取到已过期条目时删除并返回 null，
+     * 读取到无法反序列化的条目时尝试将其删除。
      */
     @Override
     public OAuth2AccessToken get(String key) {
         String fullKey = keyPrefix + TOKEN_SUFFIX + key;
         try {
             String value = redisTemplate.opsForValue().get(fullKey);
-            return value == null ? null : JsonUtils.fromJson(value, OAuth2AccessToken.class);
+            if (value == null || value.isEmpty()) {
+                return null;
+            }
+            OAuth2AccessToken token = JsonUtils.fromJson(value, OAuth2AccessToken.class);
+            if (token != null && token.isExpired()) {
+                redisTemplate.delete(fullKey);
+                return null;
+            }
+            return token;
         }
         catch (SerializationException | IllegalArgumentException ex) {
             // 坏值（非法 JSON/旧格式/其他业务的 JSON）会让每次请求都静默重新拉取令牌，

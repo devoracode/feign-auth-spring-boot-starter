@@ -24,6 +24,8 @@ import static org.mockito.Mockito.when;
 
 class RedisTokenStoreTest {
 
+	private static final long VALID_EXPIRE_AT = 4102444800000L;
+
 	@Test
 	void builtTemplateUsesStringSerializersForKeyAndValue() {
 		RedisTokenStore store = new RedisTokenStore(mock(RedisConnectionFactory.class),
@@ -82,7 +84,7 @@ class RedisTokenStoreTest {
 	void legacyTypedEntryIsStillReadable() {
 		StringRedisTemplate redisTemplate = mockTemplateWithValues();
 		String legacy = "{\"@class\":\"io.github.devoracode.feignauth.oauth2.OAuth2AccessToken\","
-				+ "\"accessToken\":\"t\",\"ttl\":60,\"expireAt\":123}";
+				+ "\"accessToken\":\"t\",\"ttl\":60,\"expireAt\":" + VALID_EXPIRE_AT + "}";
 		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client")).thenReturn(legacy);
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
@@ -148,10 +150,21 @@ class RedisTokenStoreTest {
 	void getReturnsTokenWhenJsonMatches() {
 		StringRedisTemplate redisTemplate = mockTemplateWithValues();
 		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client"))
-				.thenReturn("{\"accessToken\":\"t\",\"ttl\":60,\"expireAt\":123}");
+				.thenReturn("{\"accessToken\":\"t\",\"ttl\":60,\"expireAt\":" + VALID_EXPIRE_AT + "}");
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
 		assertThat(store.get("svc:client")).isEqualTo(token());
+	}
+
+	@Test
+	void getReturnsNullAndRemovesKeyWhenTokenIsExpired() {
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
+		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client"))
+				.thenReturn("{\"accessToken\":\"t\",\"ttl\":60,\"expireAt\":1}");
+		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
+
+		assertThat(store.get("svc:client")).isNull();
+		verify(redisTemplate).delete("feign-auth:token:svc:client");
 	}
 
 	@Test
@@ -197,7 +210,7 @@ class RedisTokenStoreTest {
 		OAuth2AccessToken token = new OAuth2AccessToken();
 		token.setAccessToken("t");
 		token.setTtl(60L);
-		token.setExpireAt(123L);
+		token.setExpireAt(VALID_EXPIRE_AT);
 		return token;
 	}
 
