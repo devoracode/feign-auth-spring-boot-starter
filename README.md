@@ -2,7 +2,7 @@
 
 Spring Boot Starter，为 OpenFeign 提供**多服务鉴权自动注入**与**自定义 Header 扩展**。将不同第三方 API 的 Token 获取、缓存、注入逻辑集中到配置文件中，业务 FeignClient 统一使用 `FeignClientConfig` 即可；如需注入动态计算的自定义 Header，实现 `HeaderCustomizer` 接口并注册为 Spring Bean 即可。
 
-> 适用版本：**2.0.0**（配置根键 `feign-auth`）· Java 8+ · Spring Boot 2.2.x ~ 2.7.x
+> 适用版本：**2.1.0-SNAPSHOT**（配置根键 `feign-auth`）· Java 8+ · Spring Boot 2.2.x ~ 2.7.x
 
 **本文是本项目的完整使用指南**，覆盖从安装到生产落地的全部内容：
 
@@ -165,7 +165,7 @@ Feign 业务请求
 <dependency>
     <groupId>io.github.devoracode</groupId>
     <artifactId>feign-auth-spring-boot-starter</artifactId>
-    <version>2.0.0</version>
+    <version>2.1.0-SNAPSHOT</version>
 </dependency>
 
 <!-- OpenFeign：使用方自行提供 -->
@@ -184,7 +184,7 @@ Feign 业务请求
 ### 3.2 Gradle
 
 ```groovy
-implementation 'io.github.devoracode:feign-auth-spring-boot-starter:2.0.0'
+implementation 'io.github.devoracode:feign-auth-spring-boot-starter:2.1.0-SNAPSHOT'
 implementation 'org.springframework.cloud:spring-cloud-starter-openfeign'
 
 // 仅 provider: redis 需要
@@ -213,7 +213,7 @@ mvn test "-Dtest=FeignRedisIntegrationTest" "-Dfeign-auth.test.redis-port=16399"
 mvn dependency:tree -Dincludes=io.github.devoracode
 ```
 
-应输出 `io.github.devoracode:feign-auth-spring-boot-starter:jar:2.0.0`，并带出 `org.apache.httpcomponents:httpclient`（取号用的，不需要你声明）。
+应输出 `io.github.devoracode:feign-auth-spring-boot-starter:jar:2.1.0-SNAPSHOT`，并带出 `org.apache.httpcomponents:httpclient`（取号用的，不需要你声明）。
 
 ### 3.4 安装后如何确认生效
 
