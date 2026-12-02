@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -87,7 +88,9 @@ class OAuth2TokenRequestClientTest {
 		assertThatThrownBy(() -> client.requestToken("svc", service(this.tokenUrl), clientCredentials()))
 				.isInstanceOf(FeignAuthTokenException.class)
 				.hasMessage("Token request failed: SocketTimeoutException")
-				.hasNoCause();
+				.hasCauseInstanceOf(SocketTimeoutException.class)
+				.satisfies(ex -> assertThat(ex.getCause().getMessage())
+						.isEqualTo(SocketTimeoutException.class.getName()));
 	}
 
 	@Test
@@ -568,7 +571,9 @@ class OAuth2TokenRequestClientTest {
 		assertThatThrownBy(() -> client.requestToken("svc", service(this.tokenUrl), clientCredentials()))
 				.isInstanceOf(FeignAuthTokenException.class)
 				.hasMessage("Token request failed: IOException")
-				.hasNoCause();
+				.hasCauseInstanceOf(IOException.class)
+				.satisfies(ex -> assertThat(ex.getCause().getMessage())
+						.isEqualTo(IOException.class.getName()));
 	}
 
 	@Test
@@ -583,7 +588,7 @@ class OAuth2TokenRequestClientTest {
 			assertThatThrownBy(() -> client.requestToken("svc", service(this.tokenUrl), clientCredentials()))
 					.isInstanceOf(FeignAuthTokenException.class)
 					.hasMessage("Token request failed: EOFException")
-					.hasNoCause();
+					.hasCauseInstanceOf(EOFException.class);
 			assertThat(logs.contains(Level.WARN, "Failed to close token response")).isTrue();
 		}
 		finally {

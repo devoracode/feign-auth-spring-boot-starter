@@ -68,7 +68,10 @@ class OAuth2ExceptionPropagationTest {
 		LogCaptures logs = LogCaptures.attach(FeignAuthRequestInterceptor.class);
 		try {
 			assertThatThrownBy(orders::list).isExactlyInstanceOf(FeignAuthTokenException.class)
-					.hasMessage("Token request failed: SocketTimeoutException").hasNoCause();
+					.hasMessage("Token request failed: SocketTimeoutException")
+					.hasCauseInstanceOf(SocketTimeoutException.class)
+					.satisfies(ex -> assertThat(ex.getCause().getMessage())
+							.isEqualTo(SocketTimeoutException.class.getName()));
 			assertThat(logs.contains(Level.ERROR, "Token request failed: SocketTimeoutException")).isTrue();
 			assertThat(logs.contains(Level.ERROR, timeout.getMessage())).isFalse();
 		}

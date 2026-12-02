@@ -24,9 +24,11 @@ import org.apache.http.impl.conn.PoolingHttpClientConnectionManager;
 import org.springframework.http.HttpHeaders;
 import org.springframework.util.Assert;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
@@ -234,11 +236,30 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 					auth.getTokenField(), auth.getTokenExpiresInSeconds());
 		}
 		catch (IOException | ParseException | IllegalArgumentException ex) {
-			throw new FeignAuthTokenException("Token request failed: " + ex.getClass().getSimpleName());
+			throw new FeignAuthTokenException("Token request failed: " + ex.getClass().getSimpleName(),
+					redactedCause(ex));
 		}
 		finally {
 			closeResponse(response);
 		}
+	}
+
+	/** 构造不带原始消息的 cause，保留常见网络异常类型，避免 URL 或请求体中的凭证进入异常文本。 */
+	private static Throwable redactedCause(Exception ex) {
+		String message = ex.getClass().getName();
+		if (ex instanceof SocketTimeoutException) {
+			return new SocketTimeoutException(message);
+		}
+		if (ex instanceof EOFException) {
+			return new EOFException(message);
+		}
+		if (ex instanceof ParseException) {
+			return new ParseException(message);
+		}
+		if (ex instanceof IOException) {
+			return new IOException(message);
+		}
+		return new IllegalArgumentException(message);
 	}
 
 	// 归还连接失败不该改写取号结果：正文已交解析器时令牌是有效的，请求本身失败时主因也已经抛出，
