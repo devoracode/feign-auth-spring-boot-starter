@@ -78,7 +78,7 @@ class OAuth2ExceptionPropagationTest {
 	}
 
 	@Test
-	void cacheReadFailureBeforeTheLockIsWrappedOnceByTheInterceptor() {
+	void cacheReadFailureBeforeTheLockIsWrappedByTokenFetcher() {
 		TokenStore store = mock(TokenStore.class);
 		RedisConnectionFailureException cacheError = new RedisConnectionFailureException("simulated cache failure");
 		when(store.get("orders:default")).thenThrow(cacheError);
@@ -86,13 +86,15 @@ class OAuth2ExceptionPropagationTest {
 
 		FeignAuthTokenException failure = assertThrows(FeignAuthTokenException.class, orders::list);
 
-		assertThat(failure).hasMessageContaining("service='orders', path=/orders");
+		assertThat(failure).hasMessageContaining("token cache read failed")
+				.hasMessageContaining("service='orders'")
+				.hasMessageContaining("clientId='default'");
 		assertThat(failure.getCause()).isSameAs(cacheError);
 		verifyNoInteractions(this.tokenTransport);
 	}
 
 	@Test
-	void cacheReadFailureInsideTheLockIsNotWrappedAgainByTheInterceptor() {
+	void cacheReadFailureInsideTheLockIsNotWrappedAgain() {
 		TokenStore store = mock(TokenStore.class);
 		RedisConnectionFailureException cacheError = new RedisConnectionFailureException("simulated cache failure");
 		when(store.get("orders:default")).thenReturn(null).thenThrow(cacheError);
@@ -100,7 +102,8 @@ class OAuth2ExceptionPropagationTest {
 
 		FeignAuthTokenException failure = assertThrows(FeignAuthTokenException.class, orders::list);
 
-		assertThat(failure).hasMessageContaining("Error executing with lock for key: orders:default");
+		assertThat(failure).hasMessageContaining("token cache read failed")
+				.hasMessageNotContaining("Error executing with lock for key");
 		assertThat(failure.getCause()).isSameAs(cacheError);
 		verifyNoInteractions(this.tokenTransport);
 	}

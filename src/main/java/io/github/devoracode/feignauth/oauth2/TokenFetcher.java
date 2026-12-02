@@ -63,7 +63,7 @@ public class TokenFetcher {
 	 * @param requestPath 用于 Client 匹配的路径，不含服务 {@code base-url} 的基础目录
 	 * @return 非空的访问令牌
 	 * @throws FeignAuthConfigurationException 服务或客户端的鉴权配置非法
-	 * @throws FeignAuthTokenException 取号或锁操作失败
+	 * @throws FeignAuthTokenException 缓存、取号或锁操作失败
 	 */
 	public String getToken(String serviceName, String requestPath) {
 		FeignAuthProperties.Service service = getRequiredService(serviceName);
@@ -142,6 +142,35 @@ public class TokenFetcher {
 		}
 	}
 
+	/** 读取缓存，并把存储层故障收敛为 {@link FeignAuthTokenException}。 */
+	private OAuth2AccessToken getCachedToken(String serviceName, FeignAuthProperties.Client client, String cacheKey) {
+		try {
+			return this.tokenStore.get(cacheKey);
+		}
+		catch (FeignAuthTokenException | FeignAuthConfigurationException ex) {
+			throw ex;
+		}
+		catch (RuntimeException ex) {
+			throw new FeignAuthTokenException("FeignAuth: token cache read failed for service='" + serviceName
+					+ "', clientId='" + client.getId() + "': " + ex.getMessage(), ex);
+		}
+	}
+
+	/** 写入缓存，并把存储层故障收敛为 {@link FeignAuthTokenException}。 */
+	private void putCachedToken(String serviceName, FeignAuthProperties.Client client, String cacheKey,
+			OAuth2AccessToken token) {
+		try {
+			this.tokenStore.put(cacheKey, token);
+		}
+		catch (FeignAuthTokenException | FeignAuthConfigurationException ex) {
+			throw ex;
+		}
+		catch (RuntimeException ex) {
+			throw new FeignAuthTokenException("FeignAuth: token cache write failed for service='" + serviceName
+					+ "', clientId='" + client.getId() + "': " + ex.getMessage(), ex);
+		}
+	}
+
 	/**
 	 * 选择与给定请求路径最匹配的 OAuth2 Client。
 	 * <p>例：{@code fetcher.resolveClient("orders", service, "/reports/daily")}。
@@ -169,7 +198,7 @@ public class TokenFetcher {
 	private String getCachedOrFetch(String serviceName, FeignAuthProperties.Service service,
 			FeignAuthProperties.Client client) {
 		String cacheKey = buildCacheKey(serviceName, client);
-		OAuth2AccessToken cached = tokenStore.get(cacheKey);
+		OAuth2AccessToken cached = getCachedToken(serviceName, client, cacheKey);
 
 		if (cached != null && StringUtils.isNotBlank(cached.getAccessToken())) {
 
@@ -178,12 +207,12 @@ public class TokenFetcher {
 		return lockProvider.execute(
 				cacheKey,
 				() -> {
-					OAuth2AccessToken cachedAgain = tokenStore.get(cacheKey);
+					OAuth2AccessToken cachedAgain = getCachedToken(serviceName, client, cacheKey);
 					if (cachedAgain != null && StringUtils.isNotBlank(cachedAgain.getAccessToken())) {
 						return cachedAgain.getAccessToken();
 					}
 					OAuth2AccessToken refreshed = tokenRequestClient.requestToken(serviceName, service, client);
-					tokenStore.put(cacheKey, refreshed);
+					putCachedToken(serviceName, client, cacheKey, refreshed);
 					if (log.isInfoEnabled()) {
 						log.info("FeignAuth [oauth2] fetching new token for service='{}', clientId='{}'",
 								serviceName, client.getId());

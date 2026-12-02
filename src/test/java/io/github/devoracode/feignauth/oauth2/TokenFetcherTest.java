@@ -26,6 +26,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -118,6 +119,53 @@ class TokenFetcherTest {
 	}
 
 	@Test
+	void cacheReadFailureIsWrappedAsTokenException() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.setServices(services(oauth2Service(client("c1"))));
+		TokenStore tokenStore = mock(TokenStore.class);
+		RedisConnectionFailureException failure = new RedisConnectionFailureException("redis read down");
+		when(tokenStore.get("svc:c1")).thenThrow(failure);
+		TokenFetcher tokenFetcher = createTokenFetcher(properties, tokenStore);
+
+		assertThatThrownBy(() -> tokenFetcher.getToken("svc", "/api/x"))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessageContaining("token cache read failed")
+				.hasMessageContaining("redis read down")
+				.hasCauseInstanceOf(RedisConnectionFailureException.class);
+	}
+
+	@Test
+	void cacheWriteFailureIsWrappedAsTokenException() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.setServices(services(oauth2Service(client("c1"))));
+		TokenStore tokenStore = mock(TokenStore.class);
+		RedisConnectionFailureException failure = new RedisConnectionFailureException("redis write down");
+		doThrow(failure).when(tokenStore).put(any(), any());
+		OAuth2TokenRequestClient tokenClient = mock(OAuth2TokenRequestClient.class);
+		when(tokenClient.requestToken(any(), any(), any())).thenReturn(token("t"));
+		TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenClient,
+				tokenStore, new LocalLockProvider());
+
+		assertThatThrownBy(() -> tokenFetcher.getToken("svc", "/api/x"))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessageContaining("token cache write failed")
+				.hasMessageContaining("redis write down")
+				.hasCauseInstanceOf(RedisConnectionFailureException.class);
+	}
+
+	@Test
+	void customStoreTokenExceptionIsPassedThroughWhenReadingCache() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.setServices(services(oauth2Service(client("c1"))));
+		TokenStore tokenStore = mock(TokenStore.class);
+		FeignAuthTokenException original = new FeignAuthTokenException("cache revoked");
+		when(tokenStore.get("svc:c1")).thenThrow(original);
+		TokenFetcher tokenFetcher = createTokenFetcher(properties, tokenStore);
+
+		assertThatThrownBy(() -> tokenFetcher.getToken("svc", "/api/x")).isSameAs(original);
+	}
+
+	@Test
 	void resolveClientCollapsesRepeatedSlashes() {
 		FeignAuthProperties properties = new FeignAuthProperties();
 		TokenFetcher tokenFetcher = createTokenFetcher(properties);
@@ -202,6 +250,14 @@ class TokenFetcherTest {
 		client.setSecret("secret-" + id);
 		client.setPathPrefixes(Arrays.asList(pathPrefixes));
 		return client;
+	}
+
+	private static OAuth2AccessToken token(String accessToken) {
+		OAuth2AccessToken token = new OAuth2AccessToken();
+		token.setAccessToken(accessToken);
+		token.setTtl(60L);
+		token.setExpireAt(System.currentTimeMillis() + 60_000L);
+		return token;
 	}
 
 }
