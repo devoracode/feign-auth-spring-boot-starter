@@ -11,13 +11,17 @@ import java.util.Collections;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ThreadLocalRandom;
 
 /** 使用 Redis 租约在共享同一键空间的应用实例之间协调取号。 */
 @Slf4j
 public class RedisLockProvider implements LockProvider {
 
     private static final String LOCK_SUFFIX = "lock:";
-    private static final long DEFAULT_RETRY_INTERVAL_MS = 200;
+
+    private static final long INITIAL_RETRY_INTERVAL_MS = 50L;
+
+    private static final long MAX_RETRY_INTERVAL_MS = 400L;
 
     private static final String UNLOCK_SCRIPT =
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
@@ -26,19 +30,24 @@ public class RedisLockProvider implements LockProvider {
     private final String keyPrefix;
     private final int maxRetries;
     private final long lockTtlSeconds;
+    private final long lockWaitTimeoutMillis;
     private final DefaultRedisScript<Long> unlockScript;
 
+    /** 使用 Redis 连接和 Redis 锁配置创建分布式锁提供者。 */
     public RedisLockProvider(StringRedisTemplate redisTemplate, FeignAuthProperties.Redis redis) {
         this.redisTemplate = redisTemplate;
         this.keyPrefix = redis.getKeyPrefix();
         this.maxRetries = redis.getLockMaxRetries();
         this.lockTtlSeconds = redis.getLockTtlSeconds();
+        // 配置校验已保证 >= 1ms；这里再兜底，避免调用方绕过 Spring 校验后截断成 0
+        this.lockWaitTimeoutMillis = Math.max(1L, redis.getLockWaitTimeout().toMillis());
         this.unlockScript = new DefaultRedisScript<>(UNLOCK_SCRIPT, Long.class);
     }
 
     /**
      * {@inheritDoc}
-     * <p>首次获取失败后按配置次数重试，间隔固定为 200 毫秒；锁到期不会中止还在执行的回调。
+     * <p>首次获取失败后按配置次数重试，间隔从 50 毫秒指数退避到 400 毫秒并带抖动；
+     * 等待总时长受 {@code feign-auth.cache.redis.lock-wait-timeout} 限制。
      * @throws FeignAuthTokenException 获取锁失败、等待中断，或回调抛出未分类的异常
      */
     @Override
@@ -47,16 +56,23 @@ public class RedisLockProvider implements LockProvider {
         String requestId = UUID.randomUUID().toString();
         boolean locked = false;
         int retryCount = 0;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lockWaitTimeoutMillis);
+        long retryIntervalMillis = INITIAL_RETRY_INTERVAL_MS;
 
         try {
             while (!tryLock(lockKey, requestId)) {
-                if (retryCount++ >= maxRetries) {
+                long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (retryCount++ >= maxRetries || remainingMillis <= 0L) {
                     throw new FeignAuthTokenException("Failed to acquire lock for key: " + key);
                 }
-                Thread.sleep(DEFAULT_RETRY_INTERVAL_MS);
+                Thread.sleep(Math.min(retryIntervalMillis, remainingMillis));
+                retryIntervalMillis = nextRetryInterval(retryIntervalMillis);
             }
             locked = true;
-            return callable.call();
+            long startedAt = System.nanoTime();
+            T result = callable.call();
+            warnIfLeaseExpired(key, startedAt);
+            return result;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new FeignAuthTokenException("Lock acquisition interrupted for key: " + key, e);
@@ -86,5 +102,21 @@ public class RedisLockProvider implements LockProvider {
     /** 原子比对持有者后删除锁，避免旧持有者释放后来者的锁。 */
     private void unlock(String lockKey, String requestId) {
         redisTemplate.execute(unlockScript, Collections.singletonList(lockKey), requestId);
+    }
+
+    /** 指数退避并加入 ±25% 抖动，避免大量实例在同一时刻重试。 */
+    private static long nextRetryInterval(long currentMillis) {
+        long doubled = Math.min(currentMillis * 2L, MAX_RETRY_INTERVAL_MS);
+        long jitter = ThreadLocalRandom.current().nextLong(doubled / 4L + 1L);
+        return Math.min(doubled + jitter, MAX_RETRY_INTERVAL_MS);
+    }
+
+    /** 回调耗时超过租期时锁已可能被其他实例获得，记录 WARN 便于定位重复取号。 */
+    private void warnIfLeaseExpired(String key, long startedAtNanos) {
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos);
+        if (elapsedMillis > TimeUnit.SECONDS.toMillis(lockTtlSeconds) && log.isWarnEnabled()) {
+            log.warn("FeignAuth [redis-lock] callable exceeded lock TTL for key: {}, elapsed={}ms, ttl={}s;"
+                    + " another instance may fetch a duplicate token", key, elapsedMillis, lockTtlSeconds);
+        }
     }
 }

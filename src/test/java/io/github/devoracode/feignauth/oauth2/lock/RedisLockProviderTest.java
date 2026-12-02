@@ -10,6 +10,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -50,7 +51,8 @@ class RedisLockProviderTest {
 	@ParameterizedTest
 	@ValueSource(ints = {0, 1})
 	void respectsConfiguredLockTtlAndRetryLimit(int maxRetries) {
-		FeignAuthProperties.Redis redis = new FeignAuthProperties.Redis();
+		FeignAuthProperties.Cache cache = new FeignAuthProperties.Cache();
+		FeignAuthProperties.Redis redis = cache.getRedis();
 		redis.setLockMaxRetries(maxRetries);
 		redis.setLockTtlSeconds(45L);
 		RedisLockProvider configuredProvider = new RedisLockProvider(this.redisTemplate, redis);
@@ -63,6 +65,28 @@ class RedisLockProviderTest {
 				.hasMessage("Failed to acquire lock for key: svc:client");
 		verify(this.valueOperations, times(maxRetries + 1)).setIfAbsent(eq("feign-auth:lock:svc:client"),
 				anyString(), eq(45L), eq(TimeUnit.SECONDS));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void stopsRetryingWhenConfiguredWaitTimeoutIsReached() {
+		FeignAuthProperties.Cache cache = new FeignAuthProperties.Cache();
+		cache.getRedis().setLockWaitTimeout(Duration.ofMillis(120L));
+		cache.getRedis().setLockMaxRetries(1_000);
+		RedisLockProvider configuredProvider = new RedisLockProvider(this.redisTemplate, cache.getRedis());
+		when(this.redisTemplate.opsForValue()).thenReturn(this.valueOperations);
+		when(this.valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class)))
+				.thenReturn(false);
+
+		long startedAt = System.nanoTime();
+		assertThatThrownBy(() -> configuredProvider.execute("svc:client", () -> "token"))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessage("Failed to acquire lock for key: svc:client");
+		long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+
+		assertThat(elapsedMillis).isLessThan(1_000L);
+		verify(this.valueOperations, org.mockito.Mockito.atLeastOnce()).setIfAbsent(
+				eq("feign-auth:lock:svc:client"), anyString(), eq(30L), eq(TimeUnit.SECONDS));
 	}
 
 	@Test

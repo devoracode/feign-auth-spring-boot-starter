@@ -378,6 +378,7 @@ feign-auth:                          # 根键，顶格
       key-prefix: "feign-auth:"
       lock-max-retries: 60
       lock-ttl-seconds: 30
+      lock-wait-timeout: 10s
   http:                              # 全局
     connect-timeout: 5s
     connection-request-timeout: 5s
@@ -544,6 +545,7 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `redis.key-prefix` | String | `feign-auth:` | Redis 键前缀；不能为 `null` |
 | `redis.lock-max-retries` | int | `60` | 获取 Redis 锁失败后的最大重试次数；`0` 表示只尝试一次 |
 | `redis.lock-ttl-seconds` | long | `30` | 成功获取 Redis 锁后的租期，单位为秒；必须大于 `0` |
+| `redis.lock-wait-timeout` | Duration | `10s` | 获取 Redis 锁的最长等待时间；必须 ≥ 1ms。本地锁固定等待 10 秒，不受此项影响 |
 
 `feign-auth.cache.provider` 只接受 `local` 与 `redis`（**不区分大小写**，与 Spring `@ConditionalOnProperty` 的匹配口径一致）；拼错或配成空值时启动即抛 `FeignAuthConfigurationException` 并给出实际值。否则两组 Bean 的装配条件都不成立，报错只会指向「没有 RedisConnectionFactory」这一与根因无关的方向。
 
@@ -585,6 +587,7 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `feign-auth.http.max-total` | > 0 |
 | `feign-auth.http.default-max-per-route` | > 0 |
 | `feign-auth.cache.provider` | `local` / `redis`（忽略大小写） |
+| `feign-auth.cache.redis.lock-wait-timeout` | 非 null 且 ≥ 1ms |
 | `feign-auth.cache.redis.key-prefix` | 非 null |
 | `feign-auth.cache.redis.lock-max-retries` | ≥ 0 |
 | `feign-auth.cache.redis.lock-ttl-seconds` | > 0 |
@@ -1118,14 +1121,16 @@ feign-auth:
 
 - 固定 64 个锁分段（**常量**），无动态锁映射表，不存在清理竞态
 - 不同 key 哈希到同一分段时会共享锁，仅影响并发度，不影响正确性
+- 等待上限固定 10 秒，不可配置；超时抛 `Failed to acquire lock for key: <key>`，不再无限阻塞业务线程
 
 **Redis 锁参数**（配置位于 `feign-auth.cache.redis`，仅影响内置 Redis 锁）：
 
 - 锁租期 `lock-ttl-seconds`：默认 30 秒，从成功获取锁开始计时，不是令牌的缓存 TTL
-- 重试间隔固定为 200 毫秒
-- 最大重试次数 `lock-max-retries`：默认 60 次，不含首次尝试。默认的重试休眠累计 12 秒，不含 Redis 命令耗时；仍未获取到锁则抛 `Failed to acquire lock for key: <key>`
+- 重试间隔从 50 毫秒指数退避到 400 毫秒，并带 ±25% 抖动，避免大量实例同时重试
+- 等待总时长受 `lock-wait-timeout` 限制（默认 10 秒），与 `lock-max-retries` 谁先到达就按谁停止；仍未获取到锁则抛 `Failed to acquire lock for key: <key>`
 - 解锁采用 Lua 脚本原子操作（比对持有者标识后再 `DEL`），避免并发竞态、不会误删他人的锁
 - 仅在成功获取锁后执行解锁；解锁失败只记 WARN，锁会随 TTL 过期
+- 取号回调耗时超过锁租期时记录 WARN：此时锁可能已被其他实例获得，存在重复取号风险；请保证 token endpoint 总耗时小于 `lock-ttl-seconds`
 
 ### 9.4 取号的「双重检查」
 
@@ -1646,7 +1651,7 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `Unsupported OAuth2 token request Content-Type: '...'` | 不是 JSON 族或表单 | 只支持这两类 |
 | `Unsupported OAuth2 token method: ...` | `method` 不是 get/post | 修正 |
 | `FeignAuth: client id of service '...' cannot be used with client-authentication=basic` | client id 含冒号 | 改 id 或改 `parameters` |
-| `Failed to acquire lock for key: ...` | Redis 锁 60 次重试仍失败 | 检查是否有长事务占锁/Redis 故障 |
+| `Failed to acquire lock for key: ...` | 锁等待超过 `lock-wait-timeout`（本地锁固定 10 秒）或达到 `lock-max-retries` | 检查是否有长事务占锁/Redis 故障，必要时调大 Redis 锁等待上限 |
 | `FeignAuth: token eviction failed for service='...'` | Redis 驱逐异常 | 看 cause |
 | `Service config not found: <name>` | 内部服务名与配置对不上 | 检查服务名拼写 |
 
@@ -1788,6 +1793,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | `feign-auth.fail-on-no-match` | `true` |
 | `feign-auth.cache.provider` | `local` |
 | `feign-auth.cache.redis.key-prefix` | `feign-auth:` |
+| `feign-auth.cache.redis.lock-wait-timeout` | `10s` |
 | `feign-auth.cache.redis.lock-max-retries` | `60` |
 | `feign-auth.cache.redis.lock-ttl-seconds` | `30` |
 | `feign-auth.http.connect-timeout` | `5s` |
@@ -1819,7 +1825,8 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | 令牌驱逐冷却 | `30` 秒 | `TokenFetcher` |
 | `expires_in` 搜索深度 | `3` 层 | `OAuth2TokenResponseParser` |
 | 本地锁分段数 | `64` | `LocalLockProvider` |
-| Redis 锁 TTL / 重试 | `30` 秒 / `200ms` × `60` | `RedisLockProvider` |
+| 本地锁等待上限 / Redis 锁默认等待上限 | `10s` / `10s` | `LocalLockProvider` / `FeignAuthProperties.Redis` |
+| Redis 锁 TTL / 退避 | `30` 秒 / `50ms` → `400ms`（±25% 抖动） | `RedisLockProvider` |
 | 默认 Retryer | 仅 `GET`、`HEAD`、`OPTIONS`；最多 `2` 次尝试，初始退避参数 `100ms`，等待上限 `1s` | `SafeMethodRetryer` |
 | URL 派生值缓存上限 | `256` 条 | `ServiceMatcher` |
 | Token 字段查找顺序 | `access_token` → `accessToken` → `token` | `OAuth2TokenResponseParser` |

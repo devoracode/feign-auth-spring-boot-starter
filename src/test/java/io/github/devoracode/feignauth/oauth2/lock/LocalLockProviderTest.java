@@ -95,4 +95,28 @@ class LocalLockProviderTest {
 		assertThat(this.provider.execute("key", () -> "ok")).isEqualTo("ok");
 	}
 
+	@Test
+	void failsFastInsteadOfBlockingForeverWhenTheWaitTimeoutExpires() throws Exception {
+		LocalLockProvider shortWaitProvider = new LocalLockProvider(100L);
+		CountDownLatch entered = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		try {
+			executor.submit(() -> shortWaitProvider.execute("key", () -> {
+				entered.countDown();
+				release.await();
+				return null;
+			}));
+			assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+
+			assertThatThrownBy(() -> shortWaitProvider.execute("key", () -> "second"))
+					.isInstanceOf(FeignAuthTokenException.class)
+					.hasMessage("Failed to acquire lock for key: key");
+		}
+		finally {
+			release.countDown();
+			executor.shutdownNow();
+		}
+	}
+
 }

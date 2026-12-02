@@ -200,6 +200,21 @@ class FeignAuthPropertiesTest {
 	}
 
 	@Test
+	void redisLockWaitTimeoutMustBePositive() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getCache().getRedis().setLockWaitTimeout(null);
+		assertThatThrownBy(properties::afterPropertiesSet).isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.cache.redis.lock-wait-timeout");
+
+		properties.getCache().getRedis().setLockWaitTimeout(Duration.ZERO);
+		assertThatThrownBy(properties::afterPropertiesSet).isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.cache.redis.lock-wait-timeout");
+
+		properties.getCache().getRedis().setLockWaitTimeout(Duration.ofMillis(1L));
+		properties.afterPropertiesSet();
+	}
+
+	@Test
 	void servicesWithoutUsableAuthAreNotRejectedAtStartup() {
 		// 单个服务的 auth 缺失/非法仍由 P1-b 在请求期快速失败，启动校验不接管这层语义
 		FeignAuthProperties properties = new FeignAuthProperties();

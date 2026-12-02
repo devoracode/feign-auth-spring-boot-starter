@@ -72,6 +72,7 @@ public class FeignAuthProperties implements InitializingBean {
             throw invalid("feign-auth.cache.redis.lock-max-retries", maxRetries, "must not be negative");
         }
         requirePositive("feign-auth.cache.redis.lock-ttl-seconds", redis.getLockTtlSeconds());
+        HttpTimeouts.requirePositive("feign-auth.cache.redis.lock-wait-timeout", redis.getLockWaitTimeout());
     }
 
     /**
@@ -238,6 +239,12 @@ public class FeignAuthProperties implements InitializingBean {
 
         /** 获取锁后租期的秒数。例：{@code redis.setLockTtlSeconds(45); redis.getLockTtlSeconds();}。 */
         private long lockTtlSeconds = 30L;
+
+        /**
+         * 获取 Redis 锁的最长等待时间。本地锁固定等待 10 秒，不受此项影响。
+         * <p>例：{@code redis.setLockWaitTimeout(Duration.ofSeconds(5)); redis.getLockWaitTimeout();}。
+         */
+        private Duration lockWaitTimeout = Duration.ofSeconds(10);
 
     }
 

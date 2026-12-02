@@ -183,6 +183,12 @@
       "defaultValue": 30
     },
     {
+      "name": "feign-auth.cache.redis.lock-wait-timeout",
+      "type": "java.time.Duration",
+      "description": "Maximum time a request waits for the Redis token refresh lock. The local lock provider uses a fixed 10-second wait and ignores this setting; waiting longer fails fast with FeignAuthTokenException.",
+      "defaultValue": "10s"
+    },
+    {
       "name": "feign-auth.fail-on-no-match",
       "type": "java.lang.Boolean",
       "description": "When true (default), a request whose URL/path matches no configured service fails fast with FeignAuthConfigurationException. When false, a WARN is logged and the request is sent without auth headers. Services matched by base URL but carrying invalid auth config always fail fast regardless of this flag.",
