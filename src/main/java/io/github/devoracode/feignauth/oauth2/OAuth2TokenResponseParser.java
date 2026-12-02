@@ -18,7 +18,7 @@ import java.util.Objects;
 /**
  * 将 OAuth2 令牌端点的响应解析为 {@link OAuth2AccessToken} 实例。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 public class OAuth2TokenResponseParser {

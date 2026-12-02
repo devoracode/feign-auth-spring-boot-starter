@@ -36,7 +36,7 @@ import java.util.List;
 /**
  * feign-auth-spring-boot-starter 的自动配置。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 @Configuration(proxyBeanMethods = false)

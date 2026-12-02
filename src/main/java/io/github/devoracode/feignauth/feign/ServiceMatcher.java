@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
  * <p>
  * 本类每个请求都会被调用一次，因此匹配走单趟、不分配中间集合，URL 派生值按 URL 串记忆化。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 public class ServiceMatcher {

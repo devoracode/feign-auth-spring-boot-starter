@@ -30,7 +30,7 @@ import java.util.Map;
  * 其余取值或未配置分别按快速失败与默认 JSON 处理。两条 {@link FeignAuthConfigurationException}
  * 的文案都点名用户配置的原始值。</p>
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 2.0.0
  */
 final class TokenRequestContentTypeResolver {

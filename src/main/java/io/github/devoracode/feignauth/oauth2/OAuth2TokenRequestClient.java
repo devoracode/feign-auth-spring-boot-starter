@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * 使用配置的 HTTP 方法与请求字段名执行 OAuth2 令牌请求。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 @Slf4j

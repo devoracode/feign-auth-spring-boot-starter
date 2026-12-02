@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * 为已配置的 Feign 服务提供带缓存的 OAuth2 访问令牌。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 @Slf4j

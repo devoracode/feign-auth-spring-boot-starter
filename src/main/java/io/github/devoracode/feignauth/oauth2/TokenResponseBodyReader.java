@@ -17,7 +17,7 @@ import java.nio.charset.StandardCharsets;
  * <p>上限 {@value #MAX_RESPONSE_BODY_BYTES} 字节按实际读到的字节判定，绝不按对方声明的
  * Content-Length 预分配缓冲；检测到超过上限时只保留允许的字节并标记截断，由调用方关闭响应。</p>
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 2.0.0
  */
 final class TokenResponseBodyReader {

@@ -9,7 +9,7 @@ import java.io.Serializable;
 /**
  * 带绝对过期时间戳的已缓存 OAuth2 访问令牌。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 @Data

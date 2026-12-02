@@ -16,7 +16,7 @@ import org.springframework.util.Assert;
 /**
  * 注册认证请求拦截器、错误解码器与重试器的 Feign 客户端配置。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 @Configuration(proxyBeanMethods = false)

@@ -9,7 +9,7 @@ package io.github.devoracode.feignauth.exception;
  * <p>与 {@link FeignAuthConfigurationException} 不同，此异常可能只是
  * 暂时性的，调用方可以选择捕获它并进行降级处理。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 public class FeignAuthTokenException extends RuntimeException {

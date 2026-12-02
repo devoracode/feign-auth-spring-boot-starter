@@ -8,7 +8,7 @@ import org.springframework.util.Assert;
 /**
  * 为服务请求路径解析匹配的 OAuth2 客户端凭证。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 public class OAuth2ClientMatcher {

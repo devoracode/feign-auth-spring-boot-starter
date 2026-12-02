@@ -18,7 +18,7 @@ import java.util.Map;
 /**
  * feign-auth-spring-boot-starter 的配置属性。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 @Getter

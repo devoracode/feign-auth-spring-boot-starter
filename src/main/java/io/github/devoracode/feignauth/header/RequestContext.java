@@ -11,7 +11,7 @@ import java.util.Map;
 /**
  * Feign 业务请求传给 {@link HeaderCustomizer} 的上下文；字段引用固定，引用的模板本身仍可变。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.14.0
  * @see TokenRequestContext
  */

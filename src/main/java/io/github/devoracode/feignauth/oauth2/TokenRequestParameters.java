@@ -13,7 +13,7 @@ import java.util.Map;
  * {@code client_secret}；剥离凭证时复用同一份字段名口径，因此 {@code request-fields} 改名后两侧
  * 依然对齐。grant_type 的写入规则依赖字段名是否被配置，与组装留在同一个类里。</p>
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 2.0.0
  */
 final class TokenRequestParameters {

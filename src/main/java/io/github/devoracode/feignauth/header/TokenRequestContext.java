@@ -10,7 +10,7 @@ import java.util.Map;
 /**
  * OAuth2 取号请求传给 {@link HeaderCustomizer} 的上下文；字段引用固定，参数暴露为只读视图。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.14.0
  * @see RequestContext
  */

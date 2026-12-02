@@ -7,7 +7,7 @@ package io.github.devoracode.feignauth.exception;
  * 服务或客户端定义存在歧义、以及不支持的认证方式取值。这些问题通常在
  * 首次请求时被检测到，须在修正该配置错误后应用才能正常运行。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 public class FeignAuthConfigurationException extends RuntimeException {

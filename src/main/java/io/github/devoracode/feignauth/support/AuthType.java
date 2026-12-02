@@ -6,7 +6,7 @@ import org.apache.commons.lang3.StringUtils;
 /**
  * 已配置的 Feign 服务所支持的认证类型。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 public enum AuthType {

@@ -28,7 +28,7 @@ import java.util.Locale;
  * // 结果：7（"/api/v1" 的长度）
  * }</pre>
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 public final class PathUtils {
@@ -239,7 +239,7 @@ public final class PathUtils {
 	 * <p>{@code getAuthority()} 返回 {@code scheme://host:port}；无法得到 authority（如相对 URL 或缺少 scheme）时返回 {@code null}。
 	 * {@code getBasePath()} 返回归一化后的路径段；无路径时返回空串，不为 {@code null}。</p>
 	 *
-	 * @author Wenjie Liu
+	 * @author devoracode
 	 * @since 2.0.0
 	 */
 	@Getter

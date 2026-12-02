@@ -9,7 +9,7 @@ import org.springframework.util.Assert;
 /**
  * 淘汰过期 OAuth2 令牌并对常见远程错误进行分类的 Feign {@link ErrorDecoder}。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.4.0
  */
 public class FeignAuthErrorDecoder implements ErrorDecoder {

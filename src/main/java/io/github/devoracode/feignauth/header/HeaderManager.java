@@ -29,7 +29,7 @@ import java.util.Map;
  *
  * <p>业务请求的请求头由本类合并进 {@link RequestTemplate}；令牌请求的请求头交由 HTTP 客户端设置。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.14.0
  */
 @Slf4j

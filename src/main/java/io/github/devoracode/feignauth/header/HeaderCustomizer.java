@@ -6,7 +6,7 @@ import org.springframework.http.HttpHeaders;
 /**
  * 为 Feign 业务请求与 OAuth2 令牌请求注入动态 header 的统一策略接口。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.14.0
  */
 public interface HeaderCustomizer {

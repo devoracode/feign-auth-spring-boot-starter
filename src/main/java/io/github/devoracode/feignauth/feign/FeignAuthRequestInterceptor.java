@@ -26,7 +26,7 @@ import java.util.stream.Collectors;
  * 向每个发出的 Feign 业务请求注入认证 header 及额外自定义 header 的
  * Feign {@link RequestInterceptor}。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 @Slf4j

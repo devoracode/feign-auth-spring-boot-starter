@@ -28,7 +28,7 @@ import java.util.Date;
  * 处理 Feign 请求的 HTTP 错误响应，包括在 token 过期状态码下淘汰
  * OAuth2 令牌缓存，并为常见 HTTP 错误生成清晰的错误信息。
  *
- * @author Wenjie Liu
+ * @author devoracode
  * @since 1.0.0
  */
 @Slf4j
