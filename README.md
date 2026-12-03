@@ -467,7 +467,7 @@ feign-auth:
 | `header-name` | String | `Authorization` | API Key | 业务请求中写入密钥的 Header 名 |
 | `token-prefix` | String | 空 | 通用 | 拼接在 Header 值前面的前缀，如 `"Bearer "` |
 | `value` | String | 无 | API Key | 固定密钥值 |
-| `expire-ahead-seconds` | long | `60` | OAuth2 | 提前多少秒刷新令牌；必须 ≥ 0 |
+| `expire-ahead-seconds` | long | `60` | OAuth2 | 提前多少秒刷新令牌；必须 ≥ 0，且不得大于令牌有效期能支撑的范围（超出时生效 TTL 抬到寿命的 1/10 并打 WARN） |
 | `token-field` | String | 无 | OAuth2 | 从令牌响应提取 access token 的点分路径 |
 | `token-expires-in-seconds` | Long | 无 | OAuth2 | 显式指定令牌 TTL（秒）；设置时必须 > 0 |
 | `expired-token-statuses` | List\<Integer\> | `[401, 421, 423]` | OAuth2 | 触发令牌驱逐的状态码；是否重放由 `Retryer` 决定 |
@@ -714,6 +714,8 @@ POST 取号的请求体编码由 `token-request-headers` 中的 `Content-Type` �
 - 否则从响应 JSON 中逐层查找（最多 3 层）`expires_in` → `expiresIn` → `expire_in` → `expireIn`。
 - 都找不到时默认 **7200 秒**（**常量**）。
 - 生效 TTL 计算：`refreshIn = max(1, expiresIn - min(expireAheadSeconds, expiresIn - 1))`，保证至少 1 秒，避免 Redis `SETEX` 非法与缓存立即过期。
+- 生效 TTL 下限 **令牌存活期的 1/10**（**常量**）：`refreshIn = max(refreshIn, max(1, expiresIn / 10))`。提前刷新窗口不得吃掉超过 9/10 的有效期——否则 TTL 会塌缩到几乎为零，缓存每存活一秒就要重新取号，令牌端点被打爆。
+- `expire-ahead-seconds` 大于令牌存活期能支撑的范围时，取号时打一条 **WARN**（同一取值只提醒一次），点名配置键 `feign-auth.services.<name>.auth.expire-ahead-seconds` 与实际数值，提示调小该值。
 - TTL 上限 **86400 秒（1 天）**（**常量**）：超长有效期（含把毫秒当秒返回的错误值）一律按 1 天缓存并每日刷新，避免时间戳溢出导致每请求刷新。
 
 **响应体大小与字符集**
@@ -2021,6 +2023,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 |---|---|---|
 | 令牌 TTL 兜底 | `7200` 秒 | `OAuth2TokenResponseParser` |
 | 令牌 TTL 上限 | `86400` 秒（1 天） | `OAuth2TokenResponseParser` |
+| 令牌 TTL 下限 | 令牌存活期的 `1/10`（至少 1 秒） | `OAuth2TokenResponseParser` |
 | 取号响应体上限 | `65536` 字节（64 KiB） | `TokenResponseBodyReader` |
 | Feign 错误响应正文保留上限 | `65536` 字节（64 KiB） | `FeignAuthStatusHandler` |
 | 令牌驱逐冷却 | `30` 秒 | `TokenFetcher` |

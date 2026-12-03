@@ -1,6 +1,8 @@
 package io.github.devoracode.feignauth.oauth2;
 
+import ch.qos.logback.classic.Level;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
+import io.github.devoracode.feignauth.feign.LogCaptures;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -58,7 +60,8 @@ class OAuth2TokenResponseParserTest {
 	}
 
 	@Test
-	void clampsTtlToOneSecondWhenExpireAheadSecondsReachesExpiresIn() {
+	void keepsTtlAtTheOneSecondFloorForTenSecondToken() {
+		// 寿命 10 秒时下限为 10/10 = 1 秒：提前刷新窗口再大也只能压到 1 秒
 		String body = "{\"access_token\":\"token-value\",\"expires_in\":10}";
 		OAuth2AccessToken accessToken = this.parser.parse(200, body, 60L, null, null);
 
@@ -68,11 +71,12 @@ class OAuth2TokenResponseParserTest {
 	}
 
 	@Test
-	void clampsTtlToOneSecondWhenExpireAheadSecondsEqualsExpiresIn() {
+	void clampsTtlToOneTenthOfLifetimeWhenExpireAheadSecondsEqualsExpiresIn() {
+		// 寿命 60 秒、提前窗口 60 秒：原本 TTL 塌缩到 1 秒，现抬到寿命的 1/10
 		String body = "{\"access_token\":\"token-value\",\"expires_in\":60}";
 		OAuth2AccessToken accessToken = this.parser.parse(200, body, 60L, null, null);
 
-		assertThat(accessToken.getTtl()).isEqualTo(1L);
+		assertThat(accessToken.getTtl()).isEqualTo(6L);
 	}
 
 	@Test
@@ -83,6 +87,58 @@ class OAuth2TokenResponseParserTest {
 		assertThat(accessToken.getTtl()).isEqualTo(1L);
 		long ttlMillis = accessToken.getExpireAt() - System.currentTimeMillis();
 		assertThat(ttlMillis).isBetween(0L, 1000L);
+	}
+
+	@Test
+	void keepsRefreshWindowWithinNineTenthsOfLifetime() {
+		// 提前窗口吃掉 9/10 有效期：TTL 正好等于下限，不被抬也不被压
+		String body = "{\"access_token\":\"token-value\",\"expires_in\":1000}";
+		OAuth2AccessToken accessToken = this.parser.parse(200, body, 900L, null, null);
+
+		assertThat(accessToken.getTtl()).isEqualTo(100L);
+	}
+
+	@Test
+	void leavesTtlUntouchedWhenRefreshWindowIsReasonable() {
+		// 常规配置：TTL = 有效期 - 提前窗口，下限不参与
+		String body = "{\"access_token\":\"token-value\",\"expires_in\":3600}";
+		OAuth2AccessToken accessToken = this.parser.parse(200, body, 60L, null, null);
+
+		assertThat(accessToken.getTtl()).isEqualTo(3540L);
+	}
+
+	@Test
+	void warnsOnceWhenExpireAheadSecondsExceedsTokenLifetime() {
+		LogCaptures logs = LogCaptures.attach(OAuth2TokenResponseParser.class);
+		try {
+			String body = "{\"access_token\":\"token-value\",\"expires_in\":60}";
+			this.parser.parse(200, body, 60L, null, null);
+			this.parser.parse(200, body, 60L, null, null);
+
+			assertThat(logs.count(Level.WARN)).isEqualTo(1L);
+			assertThat(logs.contains(Level.WARN,
+					"feign-auth.services.<name>.auth.expire-ahead-seconds")).isTrue();
+			assertThat(logs.contains(Level.WARN, "value=60s")).isTrue();
+			assertThat(logs.contains(Level.WARN, "expiresIn=60s")).isTrue();
+			assertThat(logs.contains(Level.WARN, "effective cache TTL=6s")).isTrue();
+		}
+		finally {
+			logs.detach();
+		}
+	}
+
+	@Test
+	void doesNotWarnWhenExpireAheadSecondsFitsTokenLifetime() {
+		LogCaptures logs = LogCaptures.attach(OAuth2TokenResponseParser.class);
+		try {
+			String body = "{\"access_token\":\"token-value\",\"expires_in\":3600}";
+			this.parser.parse(200, body, 60L, null, null);
+
+			assertThat(logs.count(Level.WARN)).isZero();
+		}
+		finally {
+			logs.detach();
+		}
 	}
 
 	@Test

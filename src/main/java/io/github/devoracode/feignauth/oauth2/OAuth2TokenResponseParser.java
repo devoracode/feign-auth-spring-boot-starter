@@ -3,6 +3,7 @@ package io.github.devoracode.feignauth.oauth2;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.support.JsonUtils;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 
 import java.util.ArrayList;
@@ -12,6 +13,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 将 OAuth2 令牌端点的响应解析为 {@link OAuth2AccessToken} 实例。
@@ -19,12 +22,17 @@ import java.util.Objects;
  * @author devoracode
  * @since 1.0.0
  */
+@Slf4j
 public class OAuth2TokenResponseParser {
 
 	private static final long DEFAULT_EXPIRES_IN_SECONDS = 7200L;
 
 	// TTL 上限取 1 天：超长有效期收敛为每日刷新，同时保证 *1000 不会 long 溢出
 	private static final long MAX_TTL_SECONDS = 24 * 60 * 60L;
+
+	// 生效 TTL 的下限：令牌存活期的 1/10。提前刷新窗口一旦吃满整个有效期，
+	// TTL 会被压到 1 秒——缓存几乎每存活一秒就要重新取号，令牌端点被打爆
+	private static final int MIN_REFRESH_DIVISOR = 10;
 
 	private static final int MAX_EXPIRES_IN_SEARCH_DEPTH = 3;
 
@@ -33,6 +41,10 @@ public class OAuth2TokenResponseParser {
 
 	private static final List<String> EXPIRES_IN_FIELD_NAMES = Arrays.asList("expires_in", "expiresIn", "expire_in",
 			"expireIn");
+
+	// 已提醒过的 expire-ahead-seconds 取值：同一份配置反复取号时只提醒一次，
+	// 避免把令牌端点的每一次取号都变成一条 WARN
+	private final Set<String> warnedExpireAheadSeconds = ConcurrentHashMap.newKeySet();
 
 	/**
 	 * 解析令牌端点返回的 HTTP 响应。
@@ -59,10 +71,7 @@ public class OAuth2TokenResponseParser {
 			JsonNode root = JsonUtils.readTree(body == null ? "" : body);
 			String token = extractAccessToken(root, tokenField);
 			long expiresIn = resolveExpiresInSeconds(root, configuredExpiresInSeconds);
-			// 钳制取值使 refreshIn 始终 >= 1：0 秒 TTL 会破坏 Redis SETEX，
-			// 并导致本地缓存立即过期（引发令牌端点请求风暴）。
-			long expireAhead = Math.max(0L, Math.min(expireAheadSeconds, expiresIn - 1L));
-			long refreshIn = Math.max(1L, expiresIn - expireAhead);
+			long refreshIn = resolveRefreshInSeconds(expireAheadSeconds, expiresIn);
 
 			OAuth2AccessToken accessToken = new OAuth2AccessToken();
 			accessToken.setAccessToken(token);
@@ -79,6 +88,58 @@ public class OAuth2TokenResponseParser {
 		catch (Exception ex) {
 			throw new FeignAuthTokenException("Parse token response failed: " + ex.getClass().getSimpleName());
 		}
+	}
+
+	/**
+	 * 计算生效的缓存 TTL，并对「提前刷新窗口大于令牌有效期」的配置打一条去重 WARN。
+	 *
+	 * <p>三段钳制依次是：
+	 * <ol>
+	 * <li>{@code expireAhead = clamp(expireAheadSeconds, 0, expiresIn - 1)}：0 秒 TTL 会破坏
+	 * Redis {@code SETEX}，并让本地缓存立即过期；</li>
+	 * <li>{@code refreshIn = max(1, expiresIn - expireAhead)}：TTL 至少 1 秒；</li>
+	 * <li>{@code refreshIn = max(refreshIn, expiresIn / 10)}：提前刷新窗口不得吃掉超过 9/10 的
+	 * 有效期。否则 TTL 会塌缩到几乎为零——缓存每存活一秒就要重新取号，令牌端点被打爆。</li>
+	 * </ol>
+	 *
+	 * @param expireAheadSeconds 配置的提前刷新窗口（秒）
+	 * @param expiresIn 令牌的实际有效期（秒）
+	 * @return 生效的缓存 TTL（秒）
+	 */
+	private long resolveRefreshInSeconds(long expireAheadSeconds, long expiresIn) {
+		long expireAhead = Math.max(0L, Math.min(expireAheadSeconds, expiresIn - 1L));
+		long refreshIn = Math.max(1L, expiresIn - expireAhead);
+		long minRefreshIn = Math.max(1L, expiresIn / MIN_REFRESH_DIVISOR);
+		if (refreshIn < minRefreshIn) {
+			refreshIn = minRefreshIn;
+		}
+		if (expireAheadSeconds > expiresIn - minRefreshIn) {
+			warnExpireAheadTooLarge(expireAheadSeconds, expiresIn, refreshIn, minRefreshIn);
+		}
+		return refreshIn;
+	}
+
+	/**
+	 * 提醒「提前刷新窗口」配得过大；同一个取值只提醒一次。
+	 *
+	 * <p>去重按 {@code expire-ahead-seconds} 的取值而非「实际有效期」：IdP 返回的
+	 * {@code expires_in} 可能是随时间递减的剩余寿命，用它做键会让告警随每次取号重复出现。
+	 * 告警说的是配置问题，配置不变就不该反复提。
+	 *
+	 * @param expireAheadSeconds 配置的提前刷新窗口（秒）
+	 * @param expiresIn 令牌的实际有效期（秒）
+	 * @param refreshIn 生效的缓存 TTL（秒）
+	 * @param minRefreshIn 生效 TTL 的下限（秒）
+	 */
+	private void warnExpireAheadTooLarge(long expireAheadSeconds, long expiresIn, long refreshIn,
+			long minRefreshIn) {
+		if (!log.isWarnEnabled() || !this.warnedExpireAheadSeconds.add(Long.toString(expireAheadSeconds))) {
+			return;
+		}
+		log.warn("FeignAuth [oauth2] expire-ahead-seconds exceeds the token lifetime: "
+				+ "config='feign-auth.services.<name>.auth.expire-ahead-seconds', value={}s, expiresIn={}s, "
+				+ "effective cache TTL={}s (floor {}s); reduce expire-ahead-seconds to keep the cached token alive "
+				+ "longer", expireAheadSeconds, expiresIn, refreshIn, minRefreshIn);
 	}
 
 	/** 提取允许公开的 OAuth2 错误码；不拼接任意响应正文或错误描述。 */
