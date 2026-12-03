@@ -117,7 +117,7 @@ Feign 业务请求
    │     3. 命中 → 驱逐缓存：
    │          驱逐成功 → 抛 RetryableException → 由 Feign Retryer 决定是否重放
    │          冷却期内/缓存已空 → 抛不可重试的 FeignAuthTokenException
-   │     4. 未命中 → 抛 FeignAuthTokenException（cause 保留原始 FeignException）
+   │     4. 未命中 → 抛 FeignAuthTokenException（继承 FeignException，带真实状态码与请求信息）
    │
    └─▶ 远端响应（2xx）→ 正常返回
 ```
@@ -1793,7 +1793,7 @@ logging:
 
 **第 4 步：取号问题看异常 cause**
 
-`FeignAuthTokenException` 的 cause 链里有 IdP 的状态码与正文片段。
+`FeignAuthTokenException` 的 cause 链里有 IdP 的状态码与正文片段；异常本体也带上了状态码（`e.status()`）与请求信息。
 
 **第 5 步：Redis 模式直接查键**
 
@@ -1805,6 +1805,16 @@ GET feign-auth:token:<服务名>:<clientId>
 
 Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationException` 和 `FeignAuthTokenException` 原样抛出。前者应修正配置；后者可根据具体原因决定是否降级。未归类的底层异常只包装一次，`cause` 直接指向原异常。
 
+**`FeignAuthTokenException` 是 `feign.FeignException` 的子类**，因此使用方既有的 `catch (FeignException e)`、`@ExceptionHandler(FeignException.class)` 与按 `e.status()` 分支的逻辑都能直接接住：
+
+| 场景 | `e.status()` | `e.request()` | `e.contentUTF8()` |
+|---|---|---|---|
+| 远端返回 4xx/5xx | 远端的真实状态码 | 有 | 有（最多 64 KiB 的正文前缀） |
+| 令牌端点返回非 2xx | 令牌端点的状态码 | 无 | 无 |
+| 锁超时、缓存故障、序列化失败等本地失败 | `-1`（无 HTTP 响应） | 无 | 无 |
+
+`cause` 链里仍然是 Feign 按状态码构造的原始 `FeignException`（`BadRequest` / `NotFound` 等子类），既有读 `getCause()` 的代码不受影响。
+
 | 消息 | 原因 | 处理 |
 |---|---|---|
 | `FeignAuth: no service config matched for baseUrl=..., path=...` | 有效请求地址或路径不在任何服务范围内；或范围内无前缀/兜底命中 | 核对协议、主机、端口、基础路径和前缀/兜底配置 |
@@ -1812,7 +1822,7 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `... have invalid auth config: <name> (unsupported auth.type '...')` | `auth.type` 拼错或未配置 | 改为 `oauth2` / `api-key` |
 | `... (auth config is missing, expected auth.type 'oauth2' or 'api-key')` | 服务下缺 `auth` | 补 `auth` 块 |
 | `FeignAuth: service '<name>' has no auth config` | 同上（拦截器侧防御） | 同上 |
-| `FeignAuth: service '<name>' returned <状态码>, <说明>` | 远端返回 4xx/5xx，**且不是**被判定为令牌过期 | 按状态码定位：401 凭证无权、403 被拒、404 路径不存在、429 限流、5xx 远端不可用。cause 为 `FeignException`，保留原 HTTP 状态码和最多 64 KiB 的正文前缀 |
+| `FeignAuth: service '<name>' returned <状态码>, <说明>` | 远端返回 4xx/5xx，**且不是**被判定为令牌过期 | 按状态码定位：401 凭证无权、403 被拒、404 路径不存在、429 限流、5xx 远端不可用。异常本身是 `FeignException` 的子类，`e.status()` / `e.request()` / `e.contentUTF8()` 可直接用（正文最多 64 KiB）；cause 仍是 Feign 按状态码构造的 `FeignException` |
 | `FeignAuth [oauth2] failed to obtain token for service='...', path=...` | 取号失败日志；也是拦截器包装未归类异常时的消息 | 先看异常类型与消息，有 `cause` 时查看原始异常 |
 | `token-url is required for OAuth2 service baseUrl=...` | 没配 `token-url` | 补配置 |
 | `OAuth2 client id and secret are required for service baseUrl=...` | `clients[].id` / `secret` 有空值 | 补全凭证 |

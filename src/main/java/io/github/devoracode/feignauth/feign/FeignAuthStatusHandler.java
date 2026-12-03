@@ -20,6 +20,7 @@ import org.springframework.util.Assert;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
 
@@ -210,8 +211,7 @@ final class FeignAuthStatusHandler {
 			if (log.isWarnEnabled()) {
 				log.warn(message);
 			}
-			return new FeignAuthTokenException(message,
-					FeignException.errorStatus(methodKey, boundedResponse(response, bodyPreview)));
+			return remoteError(methodKey, boundedResponse(response, bodyPreview), message, detectedStatus);
 		}
 		String message = failureMessage(resolved.getServiceName(), detectedStatus, "OAuth2 token cache evicted");
 		if (log.isWarnEnabled()) {
@@ -225,8 +225,19 @@ final class FeignAuthStatusHandler {
 	/** 远程错误的对外说明：异常类型与文案都属于契约，新增状态码只需要往表里加一行。 */
 	private static FeignAuthTokenException remoteFailure(String methodKey, Response response, String serviceName,
 			int status) {
-		return new FeignAuthTokenException(failureMessage(serviceName, status, adviceFor(status)),
-				FeignException.errorStatus(methodKey, response));
+		return remoteError(methodKey, response, failureMessage(serviceName, status, adviceFor(status)), status);
+	}
+
+	/**
+	 * 远端错误：cause 仍是 Feign 按状态码构造的 {@code FeignException}（保持 {@code getCause()} 的
+	 * 既有行为），异常本体再带上状态码、请求与响应正文——使用方的 {@code catch (FeignException)}、
+	 * {@code e.status()}、{@code e.request()}、{@code e.contentUTF8()} 都能直接用。
+	 */
+	private static FeignAuthTokenException remoteError(String methodKey, Response response, String message,
+			int status) {
+		FeignException cause = FeignException.errorStatus(methodKey, response);
+		byte[] body = cause.responseBody().map(ByteBuffer::array).orElse(null);
+		return new FeignAuthTokenException(status, message, cause.request(), cause, body);
 	}
 
 	/** 组装包含逻辑服务名、状态和排查提示的异常消息。 */

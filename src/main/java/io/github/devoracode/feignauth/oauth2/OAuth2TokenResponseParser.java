@@ -52,7 +52,8 @@ public class OAuth2TokenResponseParser {
 	public OAuth2AccessToken parse(int statusCode, String body, long expireAheadSeconds, String tokenField,
 			Long configuredExpiresInSeconds) {
 		if (statusCode < 200 || statusCode >= 300) {
-			throw new FeignAuthTokenException(describeFailure(statusCode, body));
+			// 带上令牌端点返回的状态码：使用方可据此区分 401（凭证不对）与 5xx（对端故障）
+			throw new FeignAuthTokenException(statusCode, describeFailure(statusCode, body));
 		}
 		try {
 			JsonNode root = JsonUtils.readTree(body == null ? "" : body);
