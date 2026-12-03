@@ -1,11 +1,9 @@
 package io.github.devoracode.feignauth.oauth2;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
-import io.github.devoracode.feignauth.support.JsonNodePaths;
+import io.github.devoracode.feignauth.support.JsonUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.springframework.util.Assert;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,13 +34,6 @@ public class OAuth2TokenResponseParser {
 	private static final List<String> EXPIRES_IN_FIELD_NAMES = Arrays.asList("expires_in", "expiresIn", "expire_in",
 			"expireIn");
 
-	private final ObjectMapper objectMapper;
-
-	public OAuth2TokenResponseParser(ObjectMapper objectMapper) {
-		Assert.notNull(objectMapper, "objectMapper must not be null");
-		this.objectMapper = objectMapper;
-	}
-
 	/**
 	 * 解析令牌端点返回的 HTTP 响应。
 	 * <pre>{@code
@@ -64,7 +55,7 @@ public class OAuth2TokenResponseParser {
 			throw new FeignAuthTokenException(describeFailure(statusCode, body));
 		}
 		try {
-			JsonNode root = this.objectMapper.readTree(body == null ? "" : body);
+			JsonNode root = JsonUtils.readTree(body == null ? "" : body);
 			String token = extractAccessToken(root, tokenField);
 			long expiresIn = resolveExpiresInSeconds(root, configuredExpiresInSeconds);
 			// 钳制取值使 refreshIn 始终 >= 1：0 秒 TTL 会破坏 Redis SETEX，
@@ -96,7 +87,7 @@ public class OAuth2TokenResponseParser {
 			return message;
 		}
 		try {
-			JsonNode root = this.objectMapper.readTree(body);
+			JsonNode root = JsonUtils.readTree(body);
 			String error = textValue(root.get("error"));
 			return TOKEN_ERROR_CODES.contains(error) ? message + ", error=" + error : message;
 		}
@@ -197,7 +188,7 @@ public class OAuth2TokenResponseParser {
 	/** 显式路径配置无效时直接失败；未配置时才按顺序尝试预设字段。 */
 	private static String extractAccessToken(JsonNode root, String tokenField) {
 		if (StringUtils.isNotBlank(tokenField)) {
-			String token = accessTokenValue(JsonNodePaths.find(root, tokenField.trim()));
+			String token = accessTokenValue(JsonUtils.find(root, tokenField.trim()));
 			if (token == null) {
 				throw new FeignAuthTokenException(
 						"Token field '" + tokenField + "' not found or blank in response");

@@ -1,7 +1,6 @@
 package io.github.devoracode.feignauth.feign;
 
 import ch.qos.logback.classic.Level;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.Feign;
 import feign.FeignException;
 import feign.Request;
@@ -105,8 +104,7 @@ class FeignAuthStatusMessageTest {
 		service.getAuth().setResponseStatusField("code");
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
 		CountingBody body = paddedBody(EXPIRED_BODY, MAX_ERROR_BODY_BYTES * 2);
-		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(matcher("measure", service), tokenFetcher,
-				new ObjectMapper());
+		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(matcher("measure", service), tokenFetcher);
 		MeasureClient client = Feign.builder().retryer(Retryer.NEVER_RETRY).errorDecoder(decoder)
 				.client((request, options) -> Response.builder().status(302).request(request)
 						.headers(Collections.singletonMap("Retry-After", Collections.singletonList("1")))
@@ -276,7 +274,7 @@ class FeignAuthStatusMessageTest {
 	// 异常文案里的服务名取自配置 map 的键，与 Service 对象本身无关
 	private static FeignAuthStatusHandler handler(String name, FeignAuthProperties.Service service,
 			TokenFetcher tokenFetcher) {
-		return new FeignAuthStatusHandler(matcher(name, service), tokenFetcher, new ObjectMapper());
+		return new FeignAuthStatusHandler(matcher(name, service), tokenFetcher);
 	}
 
 	private static ServiceMatcher matcher(String name, FeignAuthProperties.Service service) {

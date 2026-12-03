@@ -1,6 +1,5 @@
 package io.github.devoracode.feignauth.autoconfigure;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.RequestInterceptor;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.feign.ServiceMatcher;
@@ -66,17 +65,6 @@ public class FeignAuthAutoConfiguration {
     @ConditionalOnMissingBean
     public OAuth2ClientMatcher oAuth2ClientMatcher() {
         return new OAuth2ClientMatcher();
-    }
-
-    /**
-     * 在容器未提供 Jackson 映射器时提供默认实例。
-     * <p>例：{@code context.getBean(ObjectMapper.class)}。
-     * @return 默认 JSON 映射器
-     */
-    @Bean
-    @ConditionalOnMissingBean
-    public ObjectMapper objectMapper() {
-        return new ObjectMapper();
     }
 
     /**
@@ -177,11 +165,13 @@ public class FeignAuthAutoConfiguration {
         /** 组装由容器管理、在关闭上下文时释放连接池的取号客户端。 */
         @Bean
         @ConditionalOnMissingBean
-        OAuth2TokenRequestClient oAuth2TokenRequestClient(ObjectMapper objectMapper, HeaderManager headerManager,
+        OAuth2TokenRequestClient oAuth2TokenRequestClient(HeaderManager headerManager,
                                                           FeignAuthProperties properties) {
             // 注册为容器 Bean：close() 会被推断为 destroyMethod，上下文关闭时释放连接池
-            return new OAuth2TokenRequestClient(new OAuth2TokenResponseParser(objectMapper), headerManager,
-                objectMapper, properties.getHttp());
+            // 令牌响应的解析与取号请求体的序列化都用 starter 自带的固定映射器（support/JsonUtils），
+            // 不使用业务系统的 ObjectMapper
+            return new OAuth2TokenRequestClient(new OAuth2TokenResponseParser(), headerManager,
+                properties.getHttp());
         }
 
         // TokenStore / LockProvider 用 ObjectProvider 取而不是按类型注入：provider=redis 而容器里没有 Redis

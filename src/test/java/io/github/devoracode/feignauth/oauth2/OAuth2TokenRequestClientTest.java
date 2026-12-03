@@ -275,20 +275,21 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	@Test
-	void injectedObjectMapperIsUsedForRequestBody() {
+	void requestBodyIsPlainJsonObjectSerializedByStarterOwnMapper() {
 		AtomicReference<String> receivedBody = new AtomicReference<>();
 		this.server.createContext("/token", exchange -> {
 			receivedBody.set(readRequestBody(exchange));
 			respond(exchange, 200, "{\"access_token\":\"t\",\"expires_in\":600}");
 		});
 
-		ObjectMapper wrappingMapper = new ObjectMapper();
-		wrappingMapper.enable(com.fasterxml.jackson.databind.SerializationFeature.WRAP_ROOT_VALUE);
-		OAuth2TokenRequestClient client = createClient(new OAuth2TokenResponseParser(new ObjectMapper()),
-				wrappingMapper, new FeignAuthProperties.Http());
+		// 取号请求体由 starter 自带的固定映射器序列化：starter 不接受任何外部 ObjectMapper，
+		// 请求体是扁平的 JSON 对象，不会被业务系统的映射器配置（例如 WRAP_ROOT_VALUE）改写
+		OAuth2TokenRequestClient client = createClient(new OAuth2TokenResponseParser(),
+				new FeignAuthProperties.Http());
 
 		client.requestToken("svc", service(this.tokenUrl), clientCredentials());
-		assertThat(receivedBody.get()).startsWith("{\"HashMap\":");
+		assertThat(receivedBody.get()).doesNotStartWith("{\"HashMap\":");
+		assertThat(receivedBody.get()).contains("\"grant_type\"");
 	}
 
 	@Test
@@ -309,7 +310,7 @@ class OAuth2TokenRequestClientTest {
 				"<html>gateway-failure" + repeat('x', 1024 * 1024) + "TAIL-MARKER</html>"));
 
 		AtomicReference<String> captured = new AtomicReference<>();
-		OAuth2TokenResponseParser capturing = new OAuth2TokenResponseParser(new ObjectMapper()) {
+		OAuth2TokenResponseParser capturing = new OAuth2TokenResponseParser() {
 			@Override
 			public OAuth2AccessToken parse(int statusCode, String body, long expireAheadSeconds, String tokenField,
 					Long configuredExpiresInSeconds) {
@@ -317,7 +318,7 @@ class OAuth2TokenRequestClientTest {
 				return super.parse(statusCode, body, expireAheadSeconds, tokenField, configuredExpiresInSeconds);
 			}
 		};
-		OAuth2TokenRequestClient client = createClient(capturing, new ObjectMapper(), new FeignAuthProperties.Http());
+		OAuth2TokenRequestClient client = createClient(capturing, new FeignAuthProperties.Http());
 
 		assertThatThrownBy(() -> client.requestToken("svc", service(this.tokenUrl), clientCredentials()))
 				.isInstanceOf(FeignAuthTokenException.class);
@@ -643,8 +644,8 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	private OAuth2TokenRequestClient clientReturning(CloseableHttpResponse response, IOException transportFailure) {
-		return trackClient(new OAuth2TokenRequestClient(new OAuth2TokenResponseParser(new ObjectMapper()),
-				new HeaderManager(), new ObjectMapper(), new StubHttpClient(response, transportFailure)));
+		return trackClient(new OAuth2TokenRequestClient(new OAuth2TokenResponseParser(),
+				new HeaderManager(), new StubHttpClient(response, transportFailure)));
 	}
 
 	private static FaultyCloseResponse tokenResponse(int status) {
@@ -758,13 +759,12 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	private OAuth2TokenRequestClient createClient(FeignAuthProperties.Http http) {
-		OAuth2TokenResponseParser parser = new OAuth2TokenResponseParser(new ObjectMapper());
-		return createClient(parser, new ObjectMapper(), http);
+		OAuth2TokenResponseParser parser = new OAuth2TokenResponseParser();
+		return createClient(parser, http);
 	}
 
-	private OAuth2TokenRequestClient createClient(OAuth2TokenResponseParser parser, ObjectMapper mapper,
-			FeignAuthProperties.Http http) {
-		return trackClient(new OAuth2TokenRequestClient(parser, new HeaderManager(), mapper, http));
+	private OAuth2TokenRequestClient createClient(OAuth2TokenResponseParser parser, FeignAuthProperties.Http http) {
+		return trackClient(new OAuth2TokenRequestClient(parser, new HeaderManager(), http));
 	}
 
 	private OAuth2TokenRequestClient trackClient(OAuth2TokenRequestClient client) {

@@ -224,7 +224,6 @@ mvn dependency:tree -Dincludes=io.github.devoracode
 | `feignAuthAutoConfiguration` | 配置类 | 自动配置入口 |
 | `serviceMatcher` | `ServiceMatcher` | 按 base-url + 路径匹配服务 |
 | `oAuth2ClientMatcher` | `OAuth2ClientMatcher` | 服务内选 OAuth2 Client |
-| `objectMapper` | `ObjectMapper` | 令牌响应解析与 JSON 序列化 |
 | `headerManager` | `HeaderManager` | Header 注入管线 |
 | `tokenStore` | `LocalTokenStore` | 令牌缓存 |
 | `lockProvider` | `LocalLockProvider` | 单实例并发控制 |
@@ -667,7 +666,7 @@ POST 取号的请求体编码由 `token-request-headers` 中的 `Content-Type` �
 
 | `Content-Type` | 请求体 |
 |---|---|
-| `application/json`、`text/json`、`*/*+json` 等 JSON 族 | JSON 对象（用容器的 `ObjectMapper`） |
+| `application/json`、`text/json`、`*/*+json` 等 JSON 族 | JSON 对象（用 starter 自带的固定映射器，不借用容器的 `ObjectMapper`） |
 | `application/x-www-form-urlencoded` | UTF-8 表单键值对（RFC 6749 的 token 端点惯例） |
 | `application/json;charset=GBK` | JSON，按声明字符集编码 |
 | 无法解析的值 | 首次取号时抛 `FeignAuthConfigurationException: Invalid Content-Type in token-request-headers: '<值>'` |
@@ -676,6 +675,8 @@ POST 取号的请求体编码由 `token-request-headers` 中的 `Content-Type` �
 后两种**不会发出头体错配的请求**——请求根本不会发出。
 
 > `Content-Type` 可以来自 YAML，也可以由 `HeaderCustomizer` 的取号请求分支设置；两者最后都会被读取。
+>
+> **starter 不使用业务系统的 `ObjectMapper`**：取号请求体的序列化、令牌响应与错误响应的解析，一律走 starter 自带的 `support/JsonUtils`（固定配置的映射器）。业务系统对 `ObjectMapper` 的任何改动（缩进、命名策略、自定义 `Module`）都不会改变发给 IdP 的请求体，也不会改变令牌解析的行为。starter 也**不向应用上下文注册任何 `ObjectMapper` Bean**——`context.getBean(ObjectMapper.class)` 只会拿到业务系统自己的（或报缺失）。
 
 ### 6.4 取号参数与 `grant-type`
 
@@ -1549,7 +1550,6 @@ public TokenFetcher tokenFetcher(FeignAuthProperties properties,
 | `TokenStore` | 接口 | 本地/Redis 实现让位 |
 | `LockProvider` | 接口 | 本地/Redis 实现让位 |
 | `TokenFetcher` | 类 | 整个取号装配让位：不再注册内置取号客户端，也不触发 Redis 连接校验 |
-| `ObjectMapper` | 类 | 应用里已有的（Spring Boot 的 Jackson 自动配置）优先，用于令牌响应解析与 JSON 请求体序列化 |
 | `OAuth2TokenRequestClient` | 类 | 内置 Apache HttpClient 让位 |
 | `ServiceMatcher` / `OAuth2ClientMatcher` / `HeaderManager` | 类 | 可替换，用于自定义匹配策略或完全接管 Header 管线 |
 
@@ -1561,10 +1561,9 @@ public TokenFetcher tokenFetcher(FeignAuthProperties properties,
 
 ```java
 @Bean
-public OAuth2TokenRequestClient myClient(ObjectMapper objectMapper, HeaderManager headerManager,
-                                         FeignAuthProperties properties) {
+public OAuth2TokenRequestClient myClient(HeaderManager headerManager, FeignAuthProperties properties) {
     return new OAuth2TokenRequestClient(
-        new OAuth2TokenResponseParser(objectMapper), headerManager, objectMapper, properties.getHttp()) {
+        new OAuth2TokenResponseParser(), headerManager, properties.getHttp()) {
         @Override
         public OAuth2AccessToken requestToken(String serviceName,
                                               FeignAuthProperties.Service service,
@@ -1649,7 +1648,7 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `Token field '...' not found or blank in response` | `token-field` 路径未命中或字段值无效 | 确认路径指向非空白字符串或数字 |
 | `Token field not found in response` | `access_token`、`accessToken`、`token` 均缺失或无效 | 确认至少一个默认字段包含非空白字符串或数字，或配置正确的 `token-field` |
 | `Token response exceeds 65536 bytes...` | 2xx 响应体超过 64 KiB | 检查 IdP 是否返回异常内容 |
-| `Serialize token request failed` | 取号请求体序列化失败 | 检查 `ObjectMapper` 与字段值 |
+| `Serialize token request failed` | 取号请求体序列化失败 | 检查取号参数与字段值 |
 | `Invalid Content-Type in token-request-headers: '...'` | Content-Type 无法解析 | 修正值 |
 | `Unsupported OAuth2 token request Content-Type: '...'` | 不是 JSON 族或表单 | 只支持这两类 |
 | `Unsupported OAuth2 token method: ...` | `method` 不是 get/post | 修正 |

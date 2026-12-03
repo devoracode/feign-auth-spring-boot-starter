@@ -1,6 +1,5 @@
 package io.github.devoracode.feignauth.oauth2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
@@ -56,28 +55,26 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 	private final TokenRequestContentTypeResolver contentTypeResolver;
 
 	public OAuth2TokenRequestClient(OAuth2TokenResponseParser responseParser, HeaderManager headerManager,
-			ObjectMapper objectMapper, FeignAuthProperties.Http http) {
+			FeignAuthProperties.Http http) {
 		Assert.notNull(responseParser, "responseParser must not be null");
 		Assert.notNull(headerManager, "headerManager must not be null");
-		Assert.notNull(objectMapper, "objectMapper must not be null");
 		Assert.notNull(http, "http must not be null");
 		this.httpClient = createHttpClient(http);
 		this.responseParser = responseParser;
 		this.headerManager = headerManager;
-		this.contentTypeResolver = new TokenRequestContentTypeResolver(objectMapper);
+		this.contentTypeResolver = new TokenRequestContentTypeResolver();
 	}
 
 	// 测试缝：连接层可替换，用于验证响应关闭失败不会作废已解析的令牌
 	OAuth2TokenRequestClient(OAuth2TokenResponseParser responseParser, HeaderManager headerManager,
-			ObjectMapper objectMapper, CloseableHttpClient httpClient) {
+			CloseableHttpClient httpClient) {
 		Assert.notNull(responseParser, "responseParser must not be null");
 		Assert.notNull(headerManager, "headerManager must not be null");
-		Assert.notNull(objectMapper, "objectMapper must not be null");
 		Assert.notNull(httpClient, "httpClient must not be null");
 		this.httpClient = httpClient;
 		this.responseParser = responseParser;
 		this.headerManager = headerManager;
-		this.contentTypeResolver = new TokenRequestContentTypeResolver(objectMapper);
+		this.contentTypeResolver = new TokenRequestContentTypeResolver();
 	}
 
 	/**

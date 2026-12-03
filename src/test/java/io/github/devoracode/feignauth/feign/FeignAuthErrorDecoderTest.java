@@ -1,7 +1,6 @@
 package io.github.devoracode.feignauth.feign;
 
 import ch.qos.logback.classic.Level;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.Request;
 import feign.RequestTemplate;
 import feign.Response;
@@ -28,8 +27,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class FeignAuthErrorDecoderTest {
 
-	private final ObjectMapper objectMapper = new ObjectMapper();
-
 	@Test
 	void evictsOAuth2TokenAndRetriesWhenRemoteServiceReturns423() {
 		FeignAuthProperties properties = new FeignAuthProperties();
@@ -40,7 +37,7 @@ class FeignAuthErrorDecoderTest {
 		CountingTokenRequestClient tokenRequestClient = new CountingTokenRequestClient();
 		TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenRequestClient,
 				new LocalTokenStore(), new LocalLockProvider());
-		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher, objectMapper);
+		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher);
 
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-1");
 
@@ -62,7 +59,7 @@ class FeignAuthErrorDecoderTest {
 		CountingTokenRequestClient tokenRequestClient = new CountingTokenRequestClient();
 		TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenRequestClient,
 				new LocalTokenStore(), new LocalLockProvider());
-		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher, objectMapper);
+		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher);
 
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-1");
 
@@ -84,7 +81,7 @@ class FeignAuthErrorDecoderTest {
 		CountingTokenRequestClient tokenRequestClient = new CountingTokenRequestClient();
 		TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenRequestClient,
 				new LocalTokenStore(), new LocalLockProvider());
-		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher, objectMapper);
+		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher);
 
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-1");
 
@@ -107,7 +104,7 @@ class FeignAuthErrorDecoderTest {
 		CountingTokenRequestClient tokenRequestClient = new CountingTokenRequestClient();
 		TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenRequestClient,
 				new LocalTokenStore(), new LocalLockProvider());
-		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher, objectMapper);
+		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher);
 
 		Exception exception = decoder.decode("MeasureClient#getReading",
 				response(401, "https://api.service-a.com/api/measure/read/1 2"));
@@ -127,7 +124,7 @@ class FeignAuthErrorDecoderTest {
 		CountingTokenRequestClient tokenRequestClient = new CountingTokenRequestClient();
 		TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenRequestClient,
 				new LocalTokenStore(), new LocalLockProvider());
-		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher, objectMapper);
+		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher);
 
 		LogCaptures warnings = LogCaptures.attach(FeignAuthStatusHandler.class);
 		try {
@@ -154,7 +151,7 @@ class FeignAuthErrorDecoderTest {
 		CountingTokenRequestClient tokenRequestClient = new CountingTokenRequestClient();
 		TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenRequestClient,
 				new LocalTokenStore(), new LocalLockProvider());
-		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher, objectMapper);
+		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher);
 
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-1");
 		// 首次 401：清缓存并重试
@@ -183,7 +180,7 @@ class FeignAuthErrorDecoderTest {
 		CountingTokenRequestClient tokenRequestClient = new CountingTokenRequestClient();
 		TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenRequestClient,
 				new LocalTokenStore(), new LocalLockProvider());
-		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher, objectMapper);
+		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher);
 
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-1");
 		seedLastEvictionMillis(tokenFetcher, "measure:telemetry", System.currentTimeMillis() - 60_000L);
@@ -241,8 +238,7 @@ class FeignAuthErrorDecoderTest {
 		private int requestCount;
 
 		private CountingTokenRequestClient() {
-			super(new OAuth2TokenResponseParser(new ObjectMapper()), new HeaderManager(), new ObjectMapper(),
-					new FeignAuthProperties.Http());
+			super(new OAuth2TokenResponseParser(), new HeaderManager(), new FeignAuthProperties.Http());
 		}
 
 		@Override

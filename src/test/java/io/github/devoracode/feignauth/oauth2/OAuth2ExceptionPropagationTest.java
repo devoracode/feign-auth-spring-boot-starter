@@ -1,7 +1,6 @@
 package io.github.devoracode.feignauth.oauth2;
 
 import ch.qos.logback.classic.Level;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.Client;
 import feign.Feign;
 import feign.RequestLine;
@@ -37,12 +36,11 @@ class OAuth2ExceptionPropagationTest {
 
 	private static final String BASE_URL = "https://orders.example.test";
 
-	private final ObjectMapper mapper = new ObjectMapper();
 	private final HeaderManager headers = new HeaderManager();
 	private final CloseableHttpClient tokenTransport = mock(CloseableHttpClient.class);
 	private final Client businessTransport = mock(Client.class);
 	private final OAuth2TokenRequestClient tokenClient = new OAuth2TokenRequestClient(
-			new OAuth2TokenResponseParser(this.mapper), this.headers, this.mapper, this.tokenTransport);
+			new OAuth2TokenResponseParser(), this.headers, this.tokenTransport);
 
 	@AfterEach
 	void closeTokenClientAndCheckThatNoBusinessRequestWasSent() throws IOException {

@@ -36,8 +36,7 @@ class FeignAuthAutoConfigurationTest {
 	@Test
 	void userDefinedTokenRequestClientReplacesDefault() throws Exception {
 		OAuth2TokenRequestClient custom = new OAuth2TokenRequestClient(
-				new OAuth2TokenResponseParser(new ObjectMapper()), new HeaderManager(), new ObjectMapper(),
-				new FeignAuthProperties.Http());
+				new OAuth2TokenResponseParser(), new HeaderManager(), new FeignAuthProperties.Http());
 		try {
 			this.runner.withBean(OAuth2TokenRequestClient.class, () -> custom).run(context -> {
 				assertThat(context).hasSingleBean(OAuth2TokenRequestClient.class);
@@ -47,6 +46,24 @@ class FeignAuthAutoConfigurationTest {
 		finally {
 			custom.close();
 		}
+	}
+
+	@Test
+	void starterDoesNotPublishObjectMapperBean() {
+		// starter 不向应用上下文注册任何 ObjectMapper：内部一律用 support/JsonUtils 的固定映射器。
+		// 使用方 getBean(ObjectMapper.class) 只会拿到自己的（或报缺失），语义清晰
+		this.runner.run(context -> assertThat(context).doesNotHaveBean(ObjectMapper.class));
+	}
+
+	@Test
+	void applicationObjectMapperDoesNotConflictWithStarter() {
+		ObjectMapper custom = new ObjectMapper();
+		this.runner.withBean(ObjectMapper.class, () -> custom).run(context -> {
+			assertThat(context).hasSingleBean(ObjectMapper.class);
+			assertThat(context.getBean(ObjectMapper.class)).isSameAs(custom);
+			// starter 不消费它，取号客户端照常装配
+			assertThat(context).hasSingleBean(OAuth2TokenRequestClient.class);
+		});
 	}
 
 	@Test

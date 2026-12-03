@@ -1,6 +1,5 @@
 package io.github.devoracode.feignauth.oauth2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
@@ -203,10 +202,9 @@ class TokenFetcherTest {
 		when(transport.execute(any(HttpUriRequest.class))).thenReturn(response);
 		when(response.getStatusLine()).thenReturn(new BasicStatusLine(HttpVersion.HTTP_1_1, 200, "OK"));
 		when(response.getEntity()).thenReturn(new StringEntity(body, ContentType.APPLICATION_JSON));
-		ObjectMapper objectMapper = new ObjectMapper();
 
 		try (OAuth2TokenRequestClient tokenClient = new OAuth2TokenRequestClient(
-				new OAuth2TokenResponseParser(objectMapper), new HeaderManager(), objectMapper, transport)) {
+				new OAuth2TokenResponseParser(), new HeaderManager(), transport)) {
 			TokenFetcher tokenFetcher = new TokenFetcher(properties, new OAuth2ClientMatcher(), tokenClient,
 					tokenStore, new LocalLockProvider());
 

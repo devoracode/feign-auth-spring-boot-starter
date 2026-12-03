@@ -1,8 +1,8 @@
 package io.github.devoracode.feignauth.oauth2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
+import io.github.devoracode.feignauth.support.JsonUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.HttpEntity;
 import org.apache.http.NameValuePair;
@@ -12,7 +12,6 @@ import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.message.BasicNameValuePair;
 import org.springframework.http.HttpHeaders;
-import org.springframework.util.Assert;
 
 import java.io.IOException;
 import java.nio.charset.Charset;
@@ -34,13 +33,6 @@ import java.util.Map;
  * @since 2.0.0
  */
 final class TokenRequestContentTypeResolver {
-
-	private final ObjectMapper objectMapper;
-
-	TokenRequestContentTypeResolver(ObjectMapper objectMapper) {
-		Assert.notNull(objectMapper, "objectMapper must not be null");
-		this.objectMapper = objectMapper;
-	}
 
 	/** 解析静态或动态请求头设置的 Content-Type；缺省用 JSON，不支持的值判为配置错误。 */
 	ContentType resolve(HttpHeaders headers) {
@@ -84,9 +76,11 @@ final class TokenRequestContentTypeResolver {
 	/** 将取号参数序列化为 JSON，失败时转换为取号异常。 */
 	private String writeJson(Map<String, String> parameters) {
 		try {
-			return this.objectMapper.writeValueAsString(parameters);
+			// 取号请求体一律由 starter 自有的固定映射器（JsonUtils）序列化，不借用业务系统的
+			// ObjectMapper：业务侧对映射器的改动（缩进、命名策略、自定义 Module）不应改变发给 IdP 的请求体
+			return JsonUtils.toJson(parameters);
 		}
-		catch (IOException ex) {
+		catch (IllegalArgumentException ex) {
 			throw new FeignAuthTokenException("Serialize token request failed", ex);
 		}
 	}

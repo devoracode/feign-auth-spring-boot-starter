@@ -77,6 +77,34 @@ class JsonUtilsTest {
 		assertThat(restored.isFlagged()).isTrue();
 	}
 
+	@Test
+	void findsNodeByDotSeparatedPath() throws Exception {
+		assertThat(JsonUtils.findPath("{\"data\":{\"code\":401}}", "data.code").asInt()).isEqualTo(401);
+		assertThat(JsonUtils.findPath("{\"data\":{\"code\":401}}", "data.missing")).isNull();
+		assertThat(JsonUtils.findPath("{\"data\":{\"code\":401}}", "missing.code")).isNull();
+	}
+
+	@Test
+	void pathLookupDoesNotParseArrayIndexesOrTrimSpaces() throws Exception {
+		// 不解析数组下标，也不裁剪路径中的空白
+		assertThat(JsonUtils.findPath("{\"data\":[{\"code\":401}]}", "data[0].code")).isNull();
+		assertThat(JsonUtils.findPath("{\"data\":{\"code\":401}}", "data.code ")).isNull();
+	}
+
+	@Test
+	void pathLookupIgnoresTrailingEmptySegmentOnly() throws Exception {
+		// 末尾空段按 String.split 语义忽略，中间空段不忽略
+		assertThat(JsonUtils.findPath("{\"data\":{\"code\":401}}", "data.code.").asInt()).isEqualTo(401);
+		assertThat(JsonUtils.findPath("{\"data\":{\"code\":401}}", "data..code")).isNull();
+	}
+
+	@Test
+	void pathLookupOnMissingRootOrNonObjectReturnsNull() throws Exception {
+		assertThat(JsonUtils.find(null, "data.code")).isNull();
+		assertThat(JsonUtils.findPath("{\"data\":401}", "data.code")).isNull();
+		assertThat(JsonUtils.findPath("", "data.code")).isNull();
+	}
+
 	private static OAuth2AccessToken token() {
 		OAuth2AccessToken token = new OAuth2AccessToken();
 		token.setAccessToken("t");

@@ -1,6 +1,5 @@
 package io.github.devoracode.feignauth.oauth2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -11,7 +10,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OAuth2TokenResponseParserTest {
 
-	private final OAuth2TokenResponseParser parser = new OAuth2TokenResponseParser(new ObjectMapper());
+	private final OAuth2TokenResponseParser parser = new OAuth2TokenResponseParser();
 
 	@Test
 	void usesConfiguredTokenExpiresInSecondsWhenSet() {

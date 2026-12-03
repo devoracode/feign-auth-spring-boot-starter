@@ -1,7 +1,6 @@
 package io.github.devoracode.feignauth.feign;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.FeignException;
 import feign.Request;
 import feign.Response;
@@ -11,7 +10,7 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import io.github.devoracode.feignauth.support.AuthType;
-import io.github.devoracode.feignauth.support.JsonNodePaths;
+import io.github.devoracode.feignauth.support.JsonUtils;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -40,17 +39,13 @@ final class FeignAuthStatusHandler {
 
 	private final TokenFetcher tokenFetcher;
 
-	private final ObjectMapper objectMapper;
-
 	private final ErrorDecoder defaultErrorDecoder = new ErrorDecoder.Default();
 
-	FeignAuthStatusHandler(ServiceMatcher serviceMatcher, TokenFetcher tokenFetcher, ObjectMapper objectMapper) {
+	FeignAuthStatusHandler(ServiceMatcher serviceMatcher, TokenFetcher tokenFetcher) {
 		Assert.notNull(serviceMatcher, "serviceMatcher must not be null");
 		Assert.notNull(tokenFetcher, "tokenFetcher must not be null");
-		Assert.notNull(objectMapper, "objectMapper must not be null");
 		this.serviceMatcher = serviceMatcher;
 		this.tokenFetcher = tokenFetcher;
-		this.objectMapper = objectMapper;
 	}
 
 	/**
@@ -184,7 +179,7 @@ final class FeignAuthStatusHandler {
 		}
 
 		try {
-			JsonNode current = JsonNodePaths.find(this.objectMapper.readTree(jsonBody), fieldPath);
+			JsonNode current = JsonUtils.findPath(jsonBody, fieldPath);
 			if (current != null && !current.isNull()) {
 				if (current.isNumber()) {
 					return current.asInt();

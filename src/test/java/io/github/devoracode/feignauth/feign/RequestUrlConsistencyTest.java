@@ -1,6 +1,5 @@
 package io.github.devoracode.feignauth.feign;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.Request;
 import feign.RequestTemplate;
 import feign.Target;
@@ -125,8 +124,7 @@ class RequestUrlConsistencyTest {
 		String finalUrl = template.url();
 
 		RecordingServiceMatcher reverseMatcher = new RecordingServiceMatcher();
-		FeignAuthStatusHandler handler = new FeignAuthStatusHandler(reverseMatcher, mock(TokenFetcher.class),
-				new ObjectMapper());
+		FeignAuthStatusHandler handler = new FeignAuthStatusHandler(reverseMatcher, mock(TokenFetcher.class));
 		handler.handle("OrderClient#get", response(401, finalUrl));
 
 		// 核心不变量：Feign 实际发出的 URL，正反两侧拆出来的结果必须一模一样

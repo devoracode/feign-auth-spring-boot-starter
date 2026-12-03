@@ -1,6 +1,5 @@
 package io.github.devoracode.feignauth.feign;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.Feign;
 import feign.RequestLine;
 import feign.Response;
@@ -49,7 +48,7 @@ class FeignAuthRetryPolicyTest {
 		AtomicInteger attempts = new AtomicInteger();
 		Orders orders = Feign.builder()
 				.requestInterceptor(new FeignAuthRequestInterceptor(matcher, tokenFetcher, new HeaderManager(), properties))
-				.errorDecoder(new FeignAuthErrorDecoder(matcher, tokenFetcher, new ObjectMapper()))
+				.errorDecoder(new FeignAuthErrorDecoder(matcher, tokenFetcher))
 				.retryer(new SafeMethodRetryer())
 				.client((request, options) -> {
 					attempts.incrementAndGet();
