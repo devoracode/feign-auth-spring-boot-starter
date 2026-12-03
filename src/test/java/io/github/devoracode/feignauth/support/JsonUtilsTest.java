@@ -105,6 +105,13 @@ class JsonUtilsTest {
 		assertThat(JsonUtils.findPath("", "data.code")).isNull();
 	}
 
+	@Test
+	void nullPathIsTreatedAsNotFoundInsteadOfThrowing() throws Exception {
+		// 路径为 null 时按「找不到」处理，不抛 NPE：调用方可能拿到未初始化的配置项
+		assertThat(JsonUtils.find(JsonUtils.readTree("{\"data\":{\"code\":401}}"), null)).isNull();
+		assertThat(JsonUtils.findPath("{\"data\":{\"code\":401}}", null)).isNull();
+	}
+
 	private static OAuth2AccessToken token() {
 		OAuth2AccessToken token = new OAuth2AccessToken();
 		token.setAccessToken("t");

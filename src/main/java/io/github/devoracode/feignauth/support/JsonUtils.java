@@ -90,10 +90,14 @@ public final class JsonUtils {
 	 *
 	 * <p>例：{@code JsonNode code = JsonUtils.find(root, "data.code");}。
 	 * @param root 起始节点
-	 * @param path 点分字段路径
-	 * @return 找到的节点（包括 JSON null 节点）；字段缺失或无法继续按字段查找时返回 {@code null}
+	 * @param path 点分字段路径；{@code null} 时不做查找
+	 * @return 找到的节点（包括 JSON null 节点）；路径为 {@code null}、字段缺失或无法继续按字段查找时
+	 *         返回 {@code null}
 	 */
 	public static JsonNode find(JsonNode root, String path) {
+		if (path == null) {
+			return null;
+		}
 		JsonNode node = root;
 		for (String field : path.split("\\.")) {
 			if (node == null || !node.isObject()) {
@@ -109,8 +113,8 @@ public final class JsonUtils {
 	 *
 	 * <p>例：{@code JsonNode code = JsonUtils.findPath(body, "data.code");}。
 	 * @param json JSON 文本
-	 * @param path 点分字段路径
-	 * @return 找到的节点；文本为空、字段缺失或无法继续按字段查找时返回 {@code null}
+	 * @param path 点分字段路径；{@code null} 时不做查找
+	 * @return 找到的节点；文本为空、路径为 {@code null}、字段缺失或无法继续按字段查找时返回 {@code null}
 	 * @throws JsonProcessingException JSON 非法
 	 */
 	public static JsonNode findPath(String json, String path) throws JsonProcessingException {
