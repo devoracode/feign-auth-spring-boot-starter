@@ -34,7 +34,13 @@ import java.util.Map;
  */
 final class TokenRequestContentTypeResolver {
 
-	/** 解析静态或动态请求头设置的 Content-Type；缺省用 JSON，不支持的值判为配置错误。 */
+	/**
+	 * 解析静态或动态请求头设置的 Content-Type；缺省用 JSON，不支持的值判为配置错误。
+	 * <p>例：{@code ContentType contentType = resolver.resolve(headers);}。
+	 * @param headers 取号请求的头集合
+	 * @return 解析出的 Content-Type；未配置时为 {@code application/json}
+	 * @throws FeignAuthConfigurationException Content-Type 无法解析或不受支持
+	 */
 	ContentType resolve(HttpHeaders headers) {
 		String configured = headers.getFirst(HttpHeaders.CONTENT_TYPE);
 		if (StringUtils.isBlank(configured)) {
@@ -61,7 +67,13 @@ final class TokenRequestContentTypeResolver {
 		return contentType;
 	}
 
-	/** 用 UTF-8 编码表单；JSON 优先采用声明的字符集，未声明时回退到 UTF-8。 */
+	/**
+	 * 用 UTF-8 编码表单；JSON 优先采用声明的字符集，未声明时回退到 UTF-8。
+	 * <p>例：{@code HttpEntity entity = resolver.buildEntity(contentType, parameters);}。
+	 * @param contentType 已解析的 Content-Type
+	 * @param parameters 取号请求参数
+	 * @return 与 Content-Type 匹配的请求体
+	 */
 	HttpEntity buildEntity(ContentType contentType, Map<String, String> parameters) {
 		if (ContentType.APPLICATION_FORM_URLENCODED.getMimeType().equalsIgnoreCase(contentType.getMimeType())) {
 			List<NameValuePair> pairs = new ArrayList<>();

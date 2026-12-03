@@ -17,6 +17,7 @@ final class SafeMethodRetryer implements Retryer {
 	 * 只对 GET、HEAD 和 OPTIONS 应用重试次数与退避策略；其他方法直接传播异常。
 	 * <p>例：{@code retryer.continueOrPropagate(failure)}。
 	 * @param exception 上一次调用抛出的可重试异常
+	 * @throws RetryableException 非读方法，或重试次数已用尽时传播原异常
 	 */
 	@Override
 	public void continueOrPropagate(RetryableException exception) {

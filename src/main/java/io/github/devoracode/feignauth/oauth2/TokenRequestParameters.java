@@ -21,7 +21,13 @@ final class TokenRequestParameters {
 	private TokenRequestParameters() {
 	}
 
-	/** 生成包含凭据的初始参数；默认与自定义字段名采用各自的授权模式写入规则。 */
+	/**
+	 * 生成包含凭据的初始参数；默认与自定义字段名采用各自的授权模式写入规则。
+	 * <p>例：{@code Map<String, String> parameters = TokenRequestParameters.build(auth, client);}。
+	 * @param auth 服务的鉴权配置
+	 * @param client OAuth2 客户端凭证
+	 * @return 含客户端 id、secret 与授权模式的初始参数
+	 */
 	static Map<String, String> build(FeignAuthProperties.Auth auth, FeignAuthProperties.Client client) {
 		FeignAuthProperties.RequestFields fields = auth.getRequestFields();
 		Map<String, String> parameters = new HashMap<>();
@@ -37,7 +43,12 @@ final class TokenRequestParameters {
 		return parameters;
 	}
 
-	// RFC 6749 §2.3.1：一个请求只能使用一种客户端认证方式，走 Basic 时参数里不能再留凭证
+	/**
+	 * RFC 6749 §2.3.1：一个请求只能使用一种客户端认证方式，走 Basic 时参数里不能再留凭证。
+	 * <p>例：{@code TokenRequestParameters.removeClientCredentials(auth, parameters);}。
+	 * @param auth 服务的鉴权配置
+	 * @param parameters 待剔除凭据的请求参数
+	 */
 	static void removeClientCredentials(FeignAuthProperties.Auth auth, Map<String, String> parameters) {
 		FeignAuthProperties.RequestFields fields = auth.getRequestFields();
 		parameters.remove(clientIdField(fields));

@@ -54,6 +54,7 @@ final class FeignAuthStatusHandler {
 	 * {@link RetryableException}，由重试器决定是否重放请求。未淘汰到令牌时，返回
 	 * 不可重试的错误。对于其他 4xx/5xx 状态码，返回带有
 	 * 描述信息的 {@link FeignAuthTokenException}；其余响应交由 Feign 的默认解码器。
+	 * <p>例：{@code handler.handle("OrderClient#list()", response)}。
 	 * @param methodKey Feign 方法键（用于构造 cause 异常）
 	 * @param response Feign 响应
 	 * @return 需要向上抛出的异常
@@ -221,7 +222,7 @@ final class FeignAuthStatusHandler {
 				response.request());
 	}
 
-	// 远程错误的对外说明：异常类型与文案都属于契约，新增状态码只需要往表里加一行
+	/** 远程错误的对外说明：异常类型与文案都属于契约，新增状态码只需要往表里加一行。 */
 	private static FeignAuthTokenException remoteFailure(String methodKey, Response response, String serviceName,
 			int status) {
 		return new FeignAuthTokenException(failureMessage(serviceName, status, adviceFor(status)),
@@ -255,8 +256,10 @@ final class FeignAuthStatusHandler {
 		return auth != null && auth.isExpiredTokenStatus(status);
 	}
 
-	// resolved → service → auth 三段判空原本在四个调用点各写一遍，收敛到这里。
-	// 任一段缺失都按「该服务没有可读的 auth 配置」处理，返回 null 后由各调用方决定后果
+	/**
+	 * resolved → service → auth 三段判空原本在四个调用点各写一遍，收敛到这里。
+	 * 任一段缺失都按「该服务没有可读的 auth 配置」处理，返回 null 后由各调用方决定后果。
+	 */
 	private static FeignAuthProperties.Auth authOf(ResolvedService resolved) {
 		if (resolved == null || resolved.getService() == null) {
 			return null;
@@ -295,7 +298,12 @@ final class FeignAuthStatusHandler {
 			this.requestPath = requestPath;
 		}
 
-		/** 从发送后的最终 URL 提取路由信息；解析失败时记 WARN 并回退到普通错误处理。 */
+		/**
+		 * 从发送后的最终 URL 提取路由信息；解析失败时记 WARN 并回退到普通错误处理。
+		 * <p>例：{@code ResolvedRequest resolved = ResolvedRequest.from(request);}。
+		 * @param request 已发出的请求
+		 * @return 拆解出的路由信息；请求为空或 URL 无法解析时返回 {@code null}
+		 */
 		static ResolvedRequest from(Request request) {
 			if (request == null || StringUtils.isBlank(request.url())) {
 				return null;

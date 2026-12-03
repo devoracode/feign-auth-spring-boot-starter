@@ -26,6 +26,7 @@ final class UrlParts {
 
 	/**
 	 * 拆出 URL 的服务地址与请求路径。
+	 * <p>例：{@code UrlParts parts = UrlParts.parse("https://api.example.com/v1");}。
 	 * @param url 待拆解的 URL
 	 * @return 拆解结果；{@code url} 不含路径段时按根路径处理
 	 * @throws IllegalArgumentException URL 无法解析为带主机的 HTTP(S) 地址

@@ -271,7 +271,7 @@ class FeignAuthStatusMessageTest {
 		return handler(name, service, mock(TokenFetcher.class));
 	}
 
-	// 异常文案里的服务名取自配置 map 的键，与 Service 对象本身无关
+	/** 异常文案里的服务名取自配置 map 的键，与 Service 对象本身无关。 */
 	private static FeignAuthStatusHandler handler(String name, FeignAuthProperties.Service service,
 			TokenFetcher tokenFetcher) {
 		return new FeignAuthStatusHandler(matcher(name, service), tokenFetcher);
@@ -346,7 +346,7 @@ class FeignAuthStatusMessageTest {
 		return new CountingBody(body);
 	}
 
-	// failAt 为负数表示正常读完；否则交付 failAt 个字节后即抛 IOException，模拟连接中途断开
+	/** failAt 为负数表示正常读完；否则交付 failAt 个字节后即抛 IOException，模拟连接中途断开。 */
 	private static InputStream bodyStream(String content, final int failAt) {
 		final byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
 		return new InputStream() {

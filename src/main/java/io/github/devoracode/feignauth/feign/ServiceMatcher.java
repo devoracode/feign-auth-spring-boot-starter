@@ -156,7 +156,7 @@ public class ServiceMatcher {
 		return fallbackMatch;
 	}
 
-	// 非法配置信息只在最终抛出异常时才会被读取，因此按需拼接，成功路径上不分配集合
+	/** 非法配置信息只在最终抛出异常时才会被读取，因此按需拼接，成功路径上不分配集合。 */
 	private static StringBuilder appendInvalidConfig(StringBuilder invalidConfigs, String serviceName, String reason) {
 		if (invalidConfigs == null) {
 			invalidConfigs = new StringBuilder();
@@ -167,7 +167,7 @@ public class ServiceMatcher {
 		return invalidConfigs.append(serviceName).append(reason);
 	}
 
-	// 解析失败（如服务发现名）时退化为小写去空白的原串，保持旧有字符串比较语义
+	/** 解析失败（如服务发现名）时退化为小写去空白的原串，保持旧有字符串比较语义。 */
 	private static String authorityKey(String url, PathUtils.BaseUrlParts parts) {
 		String authority = parts.getAuthority();
 		if (authority != null) {
@@ -176,7 +176,7 @@ public class ServiceMatcher {
 		return StringUtils.isBlank(url) ? "" : StringUtils.strip(url).toLowerCase(Locale.ROOT);
 	}
 
-	// 一个 URL 串只解析一次，authority 与 basePath 两个派生值同时得到；null 不入缓存也不报错，与旧实现一致
+	/** 一个 URL 串只解析一次，authority 与 basePath 两个派生值同时得到；null 不入缓存也不报错，与旧实现一致。 */
 	private PathUtils.BaseUrlParts derive(String url) {
 		if (url == null) {
 			return PathUtils.BaseUrlParts.EMPTY;

@@ -35,7 +35,7 @@ public class RedisTokenStore implements TokenStore {
         this.keyPrefix = redis.getKeyPrefix();
     }
 
-    // 包内可见，供单元测试校验模板装配
+    /** 包内可见，供单元测试校验模板装配。 */
     StringRedisTemplate getRedisTemplate() {
         return this.redisTemplate;
     }

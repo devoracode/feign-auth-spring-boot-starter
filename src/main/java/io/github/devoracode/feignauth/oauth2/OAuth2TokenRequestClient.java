@@ -65,7 +65,7 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		this.contentTypeResolver = new TokenRequestContentTypeResolver();
 	}
 
-	// 测试缝：连接层可替换，用于验证响应关闭失败不会作废已解析的令牌
+	/** 测试缝：连接层可替换，用于验证响应关闭失败不会作废已解析的令牌。 */
 	OAuth2TokenRequestClient(OAuth2TokenResponseParser responseParser, HeaderManager headerManager,
 			CloseableHttpClient httpClient) {
 		Assert.notNull(responseParser, "responseParser must not be null");
@@ -178,9 +178,11 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		return !"get".equals(method);
 	}
 
-	// RFC 6749 §2.3.1 的 client_secret_basic：client_id:client_secret 按 UTF-8 编码后 Base64
-	// （与请求体的编码口径一致）。使用方已在 token-request-headers / HeaderCustomizer 里配置了
-	// Authorization 时以它为准，starter 不再代发凭证
+	/**
+	 * RFC 6749 §2.3.1 的 client_secret_basic：client_id:client_secret 按 UTF-8 编码后 Base64
+	 * （与请求体的编码口径一致）。使用方已在 token-request-headers / HeaderCustomizer 里配置了
+	 * Authorization 时以它为准，starter 不再代发凭证。
+	 */
 	private static void applyClientSecretBasic(HttpHeaders headers, String serviceName,
 			FeignAuthProperties.Client client) {
 		if (headers.containsKey(HttpHeaders.AUTHORIZATION)) {
@@ -201,8 +203,10 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		}
 	}
 
-	// GET/POST 共用：POST 分支此前把原始字符串交给 HttpPost(String)，非法 URL 抛的是 URI.create 的
-	// IllegalArgumentException，消息里既没有配置键、也看不出问题出在 token-url
+	/**
+	 * GET/POST 共用：POST 分支此前把原始字符串交给 HttpPost(String)，非法 URL 抛的是 URI.create 的
+	 * IllegalArgumentException，消息里既没有配置键、也看不出问题出在 token-url。
+	 */
 	private URI parseTokenUrl(String serviceName, FeignAuthProperties.Auth auth) {
 		URI uri;
 		try {
@@ -259,8 +263,10 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		return new IllegalArgumentException(message);
 	}
 
-	// 归还连接失败不该改写取号结果：正文已交解析器时令牌是有效的，请求本身失败时主因也已经抛出，
-	// 这里只补一条 WARN，避免连接层的噪音盖掉真实原因
+	/**
+	 * 归还连接失败不该改写取号结果：正文已交解析器时令牌是有效的，请求本身失败时主因也已经抛出，
+	 * 这里只补一条 WARN，避免连接层的噪音盖掉真实原因。
+	 */
 	private static void closeResponse(CloseableHttpResponse response) {
 		if (response == null) {
 			return;
