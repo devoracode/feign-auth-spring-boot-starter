@@ -1,6 +1,8 @@
 package io.github.devoracode.feignauth.autoconfigure;
 
+import ch.qos.logback.classic.Level;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
+import io.github.devoracode.feignauth.feign.LogCaptures;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -361,6 +363,61 @@ class FeignAuthPropertiesTest {
 	void clientAuthenticationAcceptsItsThreeValuesInAnyLetterCase() {
 		for (String mode : new String[] {"auto", "AUTO", "basic", "Basic", "parameters", "PARAMETERS"}) {
 			propertiesWithAuth(auth -> auth.setClientAuthentication(mode)).afterPropertiesSet();
+		}
+	}
+
+	@Test
+	void lockLeaseShorterThanTheWorstCaseTokenRequestIsWarned() {
+		// Redis 锁是一次性租期：取号耗时超过租期时锁在回调中途到期，
+		// 别的实例能拿到锁并重复取一次号——令牌端点流量翻倍
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getCache().setProvider("redis");
+		properties.getHttp().setSocketTimeout(Duration.ofSeconds(60));
+
+		LogCaptures logs = LogCaptures.attach(FeignAuthProperties.class);
+		try {
+			properties.afterPropertiesSet();
+
+			assertThat(logs.contains(Level.WARN, "feign-auth.cache.redis.lock-ttl-seconds")).isTrue();
+			assertThat(logs.contains(Level.WARN, "socket-timeout")).isTrue();
+		}
+		finally {
+			logs.detach();
+		}
+	}
+
+	@Test
+	void defaultLockLeaseCoversTheWorstCaseTokenRequest() {
+		// 默认配置：5 + 5 + 10 = 20s 的最坏耗时，小于 30s 的租期
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getCache().setProvider("redis");
+
+		LogCaptures logs = LogCaptures.attach(FeignAuthProperties.class);
+		try {
+			properties.afterPropertiesSet();
+
+			assertThat(logs.count(Level.WARN)).isZero();
+		}
+		finally {
+			logs.detach();
+		}
+	}
+
+	@Test
+	void localCacheProviderDoesNotWarnAboutTheLockLease() {
+		// 本地锁没有租期（ReentrantLock 持有到回调结束），不检查这一项
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getCache().setProvider("local");
+		properties.getHttp().setSocketTimeout(Duration.ofSeconds(60));
+
+		LogCaptures logs = LogCaptures.attach(FeignAuthProperties.class);
+		try {
+			properties.afterPropertiesSet();
+
+			assertThat(logs.count(Level.WARN)).isZero();
+		}
+		finally {
+			logs.detach();
 		}
 	}
 

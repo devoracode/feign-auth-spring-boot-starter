@@ -543,7 +543,7 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `provider` | String | `local` | 缓存与锁的实现：`local` 或 `redis`（忽略大小写） |
 | `redis.key-prefix` | String | `feign-auth:` | Redis 键前缀（命名空间）；不能为 `null`。实现会自行拼 `token:` 与 `lock:`，前缀里不要重复这两个后缀 |
 | `redis.lock-max-retries` | int | `60` | 获取 Redis 锁失败后的最大重试次数；`0` 表示只尝试一次 |
-| `redis.lock-ttl-seconds` | long | `30` | 成功获取 Redis 锁后的租期，单位为秒；必须大于 `0` |
+| `redis.lock-ttl-seconds` | long | `30` | 成功获取 Redis 锁后的租期，单位为秒；必须大于 `0`。应不小于三个 HTTP 超时之和（取号的最坏耗时），否则启动时告警 |
 | `redis.lock-wait-timeout` | Duration | `10s` | 获取 Redis 锁的最长等待时间；必须 ≥ 1ms。本地锁固定等待 10 秒，不受此项影响 |
 
 `feign-auth.cache.provider` 只接受 `local` 与 `redis`（**不区分大小写**，与 Spring `@ConditionalOnProperty` 的匹配口径一致）；拼错或配成空值时启动即抛 `FeignAuthConfigurationException` 并给出实际值。否则两组 Bean 的装配条件都不成立，报错只会指向「没有 RedisConnectionFactory」这一与根因无关的方向。
@@ -1141,6 +1141,7 @@ feign-auth:
 - 解锁采用 Lua 脚本原子操作（比对持有者标识后再 `DEL`），避免并发竞态、不会误删他人的锁
 - 仅在成功获取锁后执行解锁；解锁失败只记 WARN，锁会随 TTL 过期
 - 取号回调耗时超过锁租期时记录 WARN：此时锁可能已被其他实例获得，存在重复取号风险；请保证 token endpoint 总耗时小于 `lock-ttl-seconds`
+- **启动期**也会检查租期与超时的关系：取号的最坏耗时是三个 HTTP 超时之和（等连接池 + 建连 + 读响应，三段可以依次耗尽），租期短于它时打一条 WARN，点名 `lock-ttl-seconds` 与三个超时的实际值。只告警不拦启动——这属于「极端情况下可能重复取号」，配置本身仍能工作
 
 ### 9.4 取号的「双重检查」
 

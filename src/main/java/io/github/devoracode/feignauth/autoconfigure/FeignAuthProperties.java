@@ -6,6 +6,7 @@ import io.github.devoracode.feignauth.support.HttpTimeouts;
 import io.github.devoracode.feignauth.support.PathUtils;
 import lombok.Getter;
 import lombok.Setter;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -25,6 +26,7 @@ import java.util.Map;
  */
 @Getter
 @Setter
+@Slf4j
 @ConfigurationProperties(prefix = "feign-auth")
 public class FeignAuthProperties implements InitializingBean {
 
@@ -54,6 +56,7 @@ public class FeignAuthProperties implements InitializingBean {
         validateHttp(this.getHttp());
         validateCacheProvider(this.getCache());
         validateRedis(this.getCache().getRedis());
+        warnIfLockLeaseShorterThanTokenRequest(this.getHttp(), this.getCache());
         if (this.services != null) {
             this.services.forEach(FeignAuthProperties::validateService);
         }
@@ -79,6 +82,36 @@ public class FeignAuthProperties implements InitializingBean {
         }
         requirePositive("feign-auth.cache.redis.lock-ttl-seconds", redis.getLockTtlSeconds());
         HttpTimeouts.requirePositive("feign-auth.cache.redis.lock-wait-timeout", redis.getLockWaitTimeout());
+    }
+
+    /**
+     * Redis 锁是一次性租期（{@code SETNX uuid EX lock-ttl-seconds}），取号在锁的保护下同步进行。
+     * 取号耗时超过租期时，锁在回调中途就到期了——别的实例能拿到锁并重复取一次号，
+     * 令牌端点收到的流量翻倍，而这正是这把锁要防的事。
+     *
+     * <p>取号的最坏耗时是三个 HTTP 超时之和：等连接池 + 建连 + 读响应，三个阶段可以依次耗尽。
+     * 这里在启动期把两者的关系点出来，不等到运行时重复取号了才发现（运行期那条 WARN 是事后才记的）。
+     *
+     * <p>只记 WARN 不拦启动：租期短于最坏耗时只意味着「极端情况下可能重复取号」，配置本身仍能工作，
+     * 拦启动会让升级直接失败。本地锁没有租期（{@code ReentrantLock} 持有到回调结束），故不检查。
+     */
+    private static void warnIfLockLeaseShorterThanTokenRequest(Http http, Cache cache) {
+        if (!"redis".equalsIgnoreCase(cache.getProvider())) {
+            return;
+        }
+        long connectionRequestMillis = HttpTimeouts.toMillis("feign-auth.http.connection-request-timeout",
+                http.getConnectionRequestTimeout());
+        long connectMillis = HttpTimeouts.toMillis("feign-auth.http.connect-timeout", http.getConnectTimeout());
+        long socketMillis = HttpTimeouts.toMillis("feign-auth.http.socket-timeout", http.getSocketTimeout());
+        long worstCaseMillis = connectionRequestMillis + connectMillis + socketMillis;
+        long leaseSeconds = cache.getRedis().getLockTtlSeconds();
+        if (leaseSeconds * 1000L < worstCaseMillis && log.isWarnEnabled()) {
+            log.warn("FeignAuth: feign-auth.cache.redis.lock-ttl-seconds={}s ({}ms) is shorter than the worst-case"
+                + " token request time ({}ms = feign-auth.http.connection-request-timeout {}ms + connect-timeout {}ms"
+                + " + socket-timeout {}ms); the Redis lock may expire while the token is being fetched, and"
+                + " another instance may fetch a duplicate token", leaseSeconds, leaseSeconds * 1000L,
+                worstCaseMillis, connectionRequestMillis, connectMillis, socketMillis);
+        }
     }
 
     /**
