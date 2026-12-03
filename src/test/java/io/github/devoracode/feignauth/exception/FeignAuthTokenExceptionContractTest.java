@@ -11,6 +11,7 @@ import io.github.devoracode.feignauth.oauth2.OAuth2TokenResponseParser;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.Collections;
@@ -46,6 +47,29 @@ class FeignAuthTokenExceptionContractTest {
 		assertThat(exception.contentUTF8()).contains("not found");
 		// cause 仍是 Feign 按状态码构造的异常，既有读 getCause() 的代码不受影响
 		assertThat(exception.getCause()).isInstanceOf(FeignException.class);
+	}
+
+	@Test
+	void remoteFailureExposesTheBodyThroughEveryFeignAccessor() {
+		FeignException exception = (FeignException) decodeRemoteFailure(404, "{\"msg\":\"not found\"}");
+
+		// 正文由 starter 自己保存（Feign 两版的带正文构造器签名不同，只能用不带正文的那个），
+		// 三个读取口必须给出一致的正文：父类的实现直接读它自己的私有字段，不会转调子类
+		assertThat(exception.content()).isNotNull();
+		assertThat(new String(exception.content(), StandardCharsets.UTF_8)).contains("not found");
+		assertThat(exception.responseBody()).isPresent();
+		assertThat(exception.responseBody().map(ByteBuffer::array).orElse(new byte[0]))
+				.containsExactly(exception.content());
+	}
+
+	@Test
+	void localFailureCarriesNoBody() {
+		FeignAuthTokenException exception = new FeignAuthTokenException("Failed to acquire lock for key: x");
+
+		// 没有 HTTP 响应就没有正文：三个读取口的口径与 Feign 自身保持一致
+		assertThat(exception.content()).isNull();
+		assertThat(exception.responseBody()).isEmpty();
+		assertThat(exception.contentUTF8()).isEmpty();
 	}
 
 	@Test

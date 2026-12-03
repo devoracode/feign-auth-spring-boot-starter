@@ -3,6 +3,10 @@ package io.github.devoracode.feignauth.exception;
 import feign.FeignException;
 import feign.Request;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Optional;
+
 /**
  * 运行时无法获取或解析 OAuth2 访问令牌时抛出；远端返回 4xx/5xx 时也用它承载远端错误。
  *
@@ -31,12 +35,27 @@ public class FeignAuthTokenException extends FeignException {
      */
     public static final int NO_HTTP_STATUS = -1;
 
+    /**
+     * 远端响应正文。
+     *
+     * <p>正文只能自己存、不能交给父类的构造器：{@code FeignException} 带正文的构造器在
+     * feign-core 10.7.4 是 {@code (int, String, Request, Throwable, byte[])}，在 11.10 变成
+     * {@code (int, String, Request, Throwable, byte[], Map)}（多一个 responseHeaders）——
+     * 两版共有的只有不带正文的 {@code (int, String, Request, Throwable)}。
+     *
+     * <p>因此 {@link #content()} / {@link #responseBody()} / {@link #contentUTF8()} 必须在此覆写：
+     * 父类的这三个方法直接读它自己的私有字段，不会转调到子类的方法。
+     */
+    private final byte[] remoteBody;
+
     public FeignAuthTokenException(String message) {
         super(NO_HTTP_STATUS, message);
+        this.remoteBody = null;
     }
 
     public FeignAuthTokenException(String message, Throwable cause) {
         super(NO_HTTP_STATUS, message, cause);
+        this.remoteBody = null;
     }
 
     /**
@@ -46,10 +65,12 @@ public class FeignAuthTokenException extends FeignException {
      */
     public FeignAuthTokenException(int status, String message) {
         super(status, message);
+        this.remoteBody = null;
     }
 
     public FeignAuthTokenException(int status, String message, Throwable cause) {
         super(status, message, cause);
+        this.remoteBody = null;
     }
 
     /**
@@ -62,7 +83,35 @@ public class FeignAuthTokenException extends FeignException {
      */
     public FeignAuthTokenException(int status, String message, Request request, Throwable cause,
             byte[] responseBody) {
-        super(status, message, request, cause, responseBody);
+        super(status, message, request, cause);
+        this.remoteBody = responseBody;
+    }
+
+    /**
+     * 远端响应正文（原始字节）。
+     * @return 响应正文；没有正文时返回 {@code null}
+     */
+    @Override
+    public byte[] content() {
+        return this.remoteBody;
+    }
+
+    /**
+     * 远端响应正文，供 {@code Optional} 风格的读取。
+     * @return 正文的 {@link ByteBuffer}；没有正文时返回 {@link Optional#empty()}
+     */
+    @Override
+    public Optional<ByteBuffer> responseBody() {
+        return this.remoteBody == null ? Optional.empty() : Optional.of(ByteBuffer.wrap(this.remoteBody));
+    }
+
+    /**
+     * 远端响应正文的 UTF-8 文本。
+     * @return 正文的 UTF-8 文本；没有正文时返回空串（与 Feign 自身的口径一致）
+     */
+    @Override
+    public String contentUTF8() {
+        return this.remoteBody == null ? "" : new String(this.remoteBody, StandardCharsets.UTF_8);
     }
 
 }
