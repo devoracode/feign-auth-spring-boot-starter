@@ -3,6 +3,7 @@ package io.github.devoracode.feignauth.autoconfigure;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.support.AuthType;
 import io.github.devoracode.feignauth.support.HttpTimeouts;
+import io.github.devoracode.feignauth.support.PathUtils;
 import lombok.Getter;
 import lombok.Setter;
 import org.apache.commons.lang3.StringUtils;
@@ -97,7 +98,11 @@ public class FeignAuthProperties implements InitializingBean {
      * 校验单个服务的令牌时效、过期状态与客户端认证方式；缺失或非法的认证类型仍由请求期匹配拦截。
      */
     private static void validateService(String name, Service service) {
-        if (service == null || service.getAuth() == null) {
+        if (service == null) {
+            return;
+        }
+        validateServiceBaseUrl(name, service);
+        if (service.getAuth() == null) {
             return;
         }
         Auth auth = service.getAuth();
@@ -111,6 +116,33 @@ public class FeignAuthProperties implements InitializingBean {
         }
         validateExpiredTokenStatuses(keyPrefix, auth);
         validateClientAuthentication(keyPrefix, auth);
+    }
+
+    /**
+     * 检查服务的 {@code base-url} 是否能用于匹配。
+     *
+     * <p>匹配请求时比较的是 authority（{@code scheme://host:port}），请求侧必然是带 scheme 和 host 的
+     * http(s) 绝对地址。因此 {@code base-url} 为空、不是绝对地址、或不是 http(s) 的服务，
+     * 永远匹配不到任何请求——它不是「配错了」，而是「配了但没生效」。
+     *
+     * <p>这里在启动期就拦住并点名配置键，理由与 {@code cache.provider} 一致：否则使用方只能在
+     * 「no service config matched」这条与根因无关的消息里看到一串服务名，定位不到是哪个服务没配上。
+     * {@code base-url} 是匹配的前提，缺了它这个服务项没有任何意义。
+     */
+    private static void validateServiceBaseUrl(String name, Service service) {
+        String key = "feign-auth.services." + name + ".base-url";
+        String baseUrl = service.getBaseUrl();
+        if (StringUtils.isBlank(baseUrl)) {
+            throw invalid(key, baseUrl, "must not be blank");
+        }
+        String authority = PathUtils.parseBaseUrl(baseUrl).getAuthority();
+        if (authority == null) {
+            throw invalid(key, baseUrl,
+                    "must be an absolute URL with scheme and host, e.g. https://api.example.com");
+        }
+        if (!authority.startsWith("http://") && !authority.startsWith("https://")) {
+            throw invalid(key, baseUrl, "must use http or https");
+        }
     }
 
     /**

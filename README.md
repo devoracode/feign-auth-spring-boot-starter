@@ -443,7 +443,7 @@ feign-auth:
 
 | 配置键 | 类型 | 必填 | 含义 |
 |---|---|---|---|
-| `feign-auth.services.<name>.base-url` | String | 匹配所必需 | 服务基础 URL；有效请求 URL 必须匹配其 `scheme://host:port` 和配置的基础路径 |
+| `feign-auth.services.<name>.base-url` | String | 匹配所必需 | 服务基础 URL；有效请求 URL 必须匹配其 `scheme://host:port` 和配置的基础路径。必须是非空的、带 scheme 与 host 的 http(s) 绝对地址，否则**启动期**按非法值拒绝 |
 | `feign-auth.services.<name>.auth` | 对象 | OAuth2 / API Key 均必需 | 鉴权配置，见 [5.4](#54-auth-键) |
 
 **`base-url` 规则：**
@@ -595,8 +595,11 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `feign-auth.services.<name>.auth.token-expires-in-seconds` | 若设置则 > 0 |
 | `feign-auth.services.<name>.auth.expired-token-statuses` | 不含 null；未配 `response-status-field` 时每项必须在 100–599 |
 | `feign-auth.services.<name>.auth.client-authentication` | `auto` / `basic` / `parameters`（忽略大小写） |
+| `feign-auth.services.<name>.base-url` | 非空；带 scheme 与 host 的 http(s) 绝对地址 |
 
 > `client-authentication` **不能为空**：写成 `client-authentication:`（无值）会绑定成 null，启动期按非法值拒绝。
+
+> `base-url` 是匹配的前提——匹配比较的是 authority（`scheme://host:port`），请求侧必然是带 scheme 与 host 的 http(s) 绝对地址，所以缺了它（或漏写 scheme、用了非 http(s)）这个服务项**永远匹配不到任何请求**。这类配置在启动期就按非法值拒绝，与 `cache.provider` 同一口径：否则使用方只会看到「no service config matched」这条与根因无关的消息。
 
 **请求期才失败**（应用能启动，调用到才暴露）：`auth.type` 缺失/非法、`token-url` 为空、`clients` 为空、`clients[].id`/`secret` 为空、API Key 的 `value` 为空、`method` 非 get/post、`Content-Type` 不支持。
 
@@ -1654,6 +1657,9 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `Failed to acquire lock for key: ...` | 锁等待超过 `lock-wait-timeout`（本地锁固定 10 秒）或达到 `lock-max-retries` | 检查是否有长事务占锁/Redis 故障，必要时调大 Redis 锁等待上限 |
 | `FeignAuth: token eviction failed for service='...'` | Redis 驱逐异常 | 看 cause |
 | `Service config not found: <name>` | 内部服务名与配置对不上 | 检查服务名拼写 |
+| `FeignAuth: invalid configuration feign-auth.services.<name>.base-url=<值>, must not be blank` | 该服务没配 `base-url`，永远匹配不到任何请求 | 补 `base-url` |
+| `FeignAuth: invalid configuration feign-auth.services.<name>.base-url=<值>, must be an absolute URL with scheme and host ...` | `base-url` 漏写了 scheme（如 `api.example.com`） | 改成 `https://host[:port][/path]` |
+| `FeignAuth: invalid configuration feign-auth.services.<name>.base-url=<值>, must use http or https` | `base-url` 不是 http(s) 协议 | 改成 `https://...` |
 
 ### 13.3 日志与可观测性
 

@@ -245,14 +245,57 @@ class FeignAuthPropertiesTest {
 
 	@Test
 	void servicesWithoutUsableAuthAreNotRejectedAtStartup() {
-		// 单个服务的 auth 缺失/非法仍由 P1-b 在请求期快速失败，启动校验不接管这层语义
+		// 单个服务的 auth 缺失/非法仍由 P1-b 在请求期快速失败，启动校验不接管这层语义。
+		// base-url 是匹配的前提，缺失会在启动期就拦住（见 baseUrl 相关用例）
 		FeignAuthProperties properties = new FeignAuthProperties();
 		properties.getServices().put("blank", null);
 		FeignAuthProperties.Service withoutAuth = new FeignAuthProperties.Service();
+		withoutAuth.setBaseUrl("https://api.example.com");
 		withoutAuth.setAuth(null);
 		properties.getServices().put("legacy", withoutAuth);
 
 		properties.afterPropertiesSet();
+	}
+
+	@Test
+	void baseUrlThatCanNeverMatchIsRejectedAtStartup() {
+		// 请求侧比较的是 authority（scheme://host:port），下列三种 base-url 永远匹配不到任何请求。
+		// 与 cache.provider 同一处理口径：启动期就点名配置键，而不是让使用方去猜
+		assertThatThrownBy(propertiesWithBaseUrl(null)::afterPropertiesSet)
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.services.order.base-url")
+				.hasMessageContaining("must not be blank");
+
+		assertThatThrownBy(propertiesWithBaseUrl("api.example.com")::afterPropertiesSet)
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.services.order.base-url")
+				.hasMessageContaining("must be an absolute URL with scheme and host");
+
+		assertThatThrownBy(propertiesWithBaseUrl("ftp://api.example.com")::afterPropertiesSet)
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.services.order.base-url")
+				.hasMessageContaining("must use http or https");
+	}
+
+	@Test
+	void usableBaseUrlPassesStartupValidation() {
+		propertiesWithBaseUrl("https://api.example.com/v1").afterPropertiesSet();
+	}
+
+	@Test
+	void baseUrlValueIsEchoedInTheException() {
+		// 配置值原样回显，使用方要能拿它和自己的配置文件逐字对照
+		assertThatThrownBy(propertiesWithBaseUrl("ftp://user:secret-value@api.example.com")::afterPropertiesSet)
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.services.order.base-url=ftp://user:secret-value@api.example.com");
+	}
+
+	private static FeignAuthProperties propertiesWithBaseUrl(String baseUrl) {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		FeignAuthProperties.Service service = new FeignAuthProperties.Service();
+		service.setBaseUrl(baseUrl);
+		properties.getServices().put("order", service);
+		return properties;
 	}
 
 	private static FeignAuthProperties propertiesWithAuth(
@@ -261,6 +304,7 @@ class FeignAuthPropertiesTest {
 		FeignAuthProperties.Auth auth = new FeignAuthProperties.Auth();
 		customizer.accept(auth);
 		FeignAuthProperties.Service service = new FeignAuthProperties.Service();
+		service.setBaseUrl("https://api.example.com");
 		service.setAuth(auth);
 		properties.getServices().put("order", service);
 		return properties;
