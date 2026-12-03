@@ -1203,33 +1203,219 @@ Starter 的默认 Feign `Retryer` 只允许 `GET`、`HEAD`、`OPTIONS` 重放，
 
 **默认不重放写请求。** `POST`、`PUT`、`PATCH`、`DELETE` 等请求即使收到过期响应或遇到 I/O 异常，也直接把异常交给调用方，不会再次发送。过期令牌仍会驱逐；只添加 `Idempotency-Key` 请求头不会启用重放。
 
-此限制仅适用于 Starter 的默认重试器。若底层 HTTP 客户端或外层框架另有重试策略，也要检查其写请求重放规则。若读方法实际存在业务副作用，请关闭自动重放。
+此限制由 Starter 的默认重试器 `SafeMethodRetryer` 保证。它**只对当前 Feign 客户端子上下文生效**：应用上下文（父上下文）里即使有别的 `Retryer` Bean，也**不会**顶掉它——否则一个与本 Starter 无关的全局重试器就会静默地让写请求被重放。要为某个客户端改用自己的重试策略，把 `Retryer` 声明在该客户端的 `@FeignClient(configuration = ...)` 里（见 [9.8](#98-关闭或自定义重放)）；此时 Starter 会在启动期打一条 WARN 点名该情况。
+
+若底层 HTTP 客户端或外层框架另有重试策略，也要检查其写请求重放规则。若读方法实际存在业务副作用，请关闭自动重放。
 
 每次重放都会重新执行 `RequestInterceptor` 和 `HeaderCustomizer`。若定制器必须消费一次性凭据，请关闭重放或确保同一业务请求幂等。
 
-### 9.8 关闭或自定义重放
+### 9.8 重放策略：默认、关闭与按客户端定制
 
-默认 Retryer 带 `@ConditionalOnMissingBean(Retryer.class)`，只要在该客户端的子上下文中先行注册自己的 `Retryer` Bean，starter 就自动让位：
+#### 9.8.1 重试器的作用域是「Feign 客户端」，不是「第三方服务」
+
+Starter 的重试器注册在 `FeignClientConfig` 里，而 `FeignClientConfig` 挂在 `@FeignClient(configuration = ...)` 上 → **每个 Feign 客户端一个 `Retryer`**。
+
+一个 Feign 客户端可以按请求动态指向多个第三方服务（Feign 方法传入动态 `URI`，或前置拦截器改写目标），这些服务**共用**该客户端的 `Retryer`。
+
+所以「不同服务用不同重试策略」的前提是**一个服务一个客户端**（或按策略分组）。若多个服务必须共用一个客户端，就得在自定义 `Retryer` 内部按目标地址分派，见 [9.8.5](#985-进阶按方法或按目标服务分派)。
+
+#### 9.8.2 默认：SafeMethodRetryer
+
+什么都不用配就是默认。每个挂了 `FeignClientConfig` 的客户端都会得到一个 `SafeMethodRetryer`：
+
+| 维度 | 行为 |
+|---|---|
+| 允许重放的方法 | 仅 `GET`、`HEAD`、`OPTIONS` |
+| 允许重放的来源 | ① Token 过期驱逐成功后的重放；② 连接中断、读取超时等 I/O 异常 |
+| 尝试次数 | 最多 2 次（首次 + 1 次重放），退避 100ms→上限 1s |
+| 写请求（`POST`/`PUT`/`PATCH`/`DELETE`） | **一律不重放**，异常直接交给调用方（Token 仍会被驱逐） |
+
+默认重试器的条件是 `@ConditionalOnMissingBean(value = Retryer.class, search = CURRENT)`——**只查该客户端自己的子上下文**。因此：
+
+- 应用上下文（父上下文）里的 `Retryer` Bean **不会**顶掉 Starter 的安全默认，它仍治理你其它的 Feign 客户端；
+- 只要在该客户端的子上下文中注册自己的 `Retryer` Bean，Starter 就自动让位，并打一条 WARN 说明「非幂等方法（POST/PUT/DELETE）将随该重试器被重放」。
+
+启动期的告警形如：`FeignAuth: 当前生效的 Retryer 是 <类名>，已顶替内置的 SafeMethodRetryer；非幂等方法（POST/PUT/DELETE）将随该重试器被重放……`
+
+#### 9.8.3 为某个客户端换一套策略
+
+写一个普通的 `@Configuration` 类，在里面注册一个 `Retryer` Bean，然后把它放进该 `@FeignClient` 的 `configuration` 数组，**排在 `FeignClientConfig` 前面**：
+
+```java
+@FeignClient(name = "payment", url = "${feign-auth.services.payment.base-url}",
+    configuration = {CustomRetryConfig.class, FeignClientConfig.class})
+public interface PaymentClient { ... }
+```
+
+**数组顺序是硬要求。** `@ConditionalOnMissingBean` 在配置类被处理时求值：自定义配置类排在前，它的 `Retryer` Bean 定义先注册，`FeignClientConfig` 随后求值时就能看到它并让位。顺序写反不会「悄悄用错哪一个」，而是上下文里出现两个 `Retryer`、按类型查找直接失败——**启动即失败**，比静默降级好，但报错信息不直观。若顺序无法保证（例如配置类来自自动装配），给自定义 `Retryer` 加 `@Primary`。
+
+#### 9.8.4 三个常用场景
+
+**场景 A：完全关闭重放**（例如读方法实际有副作用）
 
 ```java
 @Configuration
 public class NoReplayConfig {
+
     @Bean
     public Retryer noReplayRetryer() {
         return Retryer.NEVER_RETRY;
     }
-}
 
-@FeignClient(name = "orders", url = "${feign-auth.services.orders.base-url}",
-    configuration = {NoReplayConfig.class, FeignClientConfig.class})
-public interface OrdersClient { ... }
+}
 ```
 
-`Retryer.NEVER_RETRY` 会一并关掉 Token 过期后的那次重放：驱逐仍会发生（缓存被清、下次取号拿到新令牌），但当前请求直接把异常抛给业务方。
+这会一并关掉 Token 过期后的那次重放：**驱逐仍会发生**（缓存被清、下次取号拿到新令牌），但当前请求直接把异常抛给业务方。
 
-自定义 `Retryer` 会替换默认的方法限制。只调整次数时，也应保留按方法的过滤，不要直接替换成无方法限制的 `Retryer.Default`。只有服务端明确保证幂等时，才为对应客户端和接口显式启用写请求重放；使用幂等键时，每次尝试必须复用同一个键，并设置有限的尝试次数。
+**场景 B：允许写请求重放**（仅限服务端明确保证幂等的接口）
 
-`configuration` 数组中自定义配置要排在 `FeignClientConfig` 之前；若顺序无法保证，可给自定义 Retryer 加 `@Primary`。
+```java
+@Configuration
+public class PermissiveRetryConfig {
+
+    /**
+     * 放宽写请求重放，但保留「最多 2 次尝试」的上限。
+     * <p>例：{@code @FeignClient(configuration = {PermissiveRetryConfig.class, FeignClientConfig.class})}。
+     * @return 允许写请求重放的重试器
+     */
+    @Bean
+    public Retryer permissiveRetryer() {
+        // 不要用 new Retryer.Default()：无参构造是 5 次尝试，会把写请求重放 5 次
+        return new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2);
+    }
+
+}
+```
+
+`Retryer.Default` 不看请求方法，所有方法一视同仁。用它就等于**同时**放开了写请求的重放——所以只用在服务端保证幂等的客户端上；使用幂等键时，每次尝试必须复用同一个键。
+
+**场景 C：只改次数与退避，保留「只重放读请求」的默认限制**
+
+内置的方法过滤不在 `Retryer.Default` 里，需要自己实现一份：
+
+```java
+@Configuration
+public class ReadOnlyRetryConfig {
+
+    @Bean
+    public Retryer readOnlyRetryer() {
+        return new ReadOnlyRetryer(new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 3));
+    }
+
+    /** 只允许 GET/HEAD/OPTIONS 重放，次数与退避交给 delegate。 */
+    static final class ReadOnlyRetryer implements Retryer {
+
+        private final Retryer delegate;
+
+        ReadOnlyRetryer(Retryer delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public void continueOrPropagate(RetryableException e) {
+            Request request = e.request();
+            Request.HttpMethod method = (request != null) ? request.httpMethod() : null;
+            if (method != Request.HttpMethod.GET && method != Request.HttpMethod.HEAD
+                    && method != Request.HttpMethod.OPTIONS) {
+                throw e;
+            }
+            this.delegate.continueOrPropagate(e);
+        }
+
+        @Override
+        public Retryer clone() {
+            // 必须返回新实例：delegate 内部的尝试次数是实例字段，共享会导致并发请求互相偷走重试次数
+            return new ReadOnlyRetryer(this.delegate.clone());
+        }
+
+    }
+
+}
+```
+
+#### 9.8.5 进阶：按方法或按目标服务分派
+
+Feign 的重试器拿得到请求本身——`RetryableException#request()` 里有 `httpMethod()` 和 `url()`。因此一个客户端内也能按目标第三方服务分派策略：
+
+```java
+@Configuration
+public class PerServiceRetryConfig {
+
+    @Bean
+    public Retryer perServiceRetryer() {
+        Map<String, Retryer> byAuthority = new HashMap<>();
+        // api.service-a.com 的写请求服务端保证幂等，允许重放
+        byAuthority.put("api.service-a.com:443", new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2));
+        // 其余服务一律只重放读请求
+        return new DispatchRetryer(byAuthority, new ReadOnlyRetryer(
+                new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2)));
+    }
+
+    /** 按请求目标（scheme://host:port）挑选重试器；挑不到时用兜底的那个。 */
+    static final class DispatchRetryer implements Retryer {
+
+        private final Map<String, Retryer> byAuthority;
+        private final Retryer fallback;
+
+        DispatchRetryer(Map<String, Retryer> byAuthority, Retryer fallback) {
+            this.byAuthority = byAuthority;
+            this.fallback = fallback;
+        }
+
+        @Override
+        public void continueOrPropagate(RetryableException e) {
+            Retryer delegate = pick(e.request());
+            delegate.continueOrPropagate(e);
+        }
+
+        @Override
+        public Retryer clone() {
+            Map<String, Retryer> fresh = new HashMap<>();
+            this.byAuthority.forEach((key, value) -> fresh.put(key, value.clone()));
+            return new DispatchRetryer(fresh, this.fallback.clone());
+        }
+
+        private Retryer pick(Request request) {
+            if (request == null) {
+                return this.fallback;
+            }
+            URI uri = URI.create(request.url());
+            if (uri.getHost() == null) {
+                return this.fallback;
+            }
+            int port = (uri.getPort() > 0) ? uri.getPort() : ("https".equals(uri.getScheme()) ? 443 : 80);
+            String authority = uri.getScheme() + "://" + uri.getHost() + ":" + port;
+            return this.byAuthority.getOrDefault(authority, this.fallback);
+        }
+
+    }
+
+}
+```
+
+示例用到的 import：`feign.Request`、`feign.RetryableException`、`feign.Retryer`、`java.net.URI`、`java.util.HashMap`、`java.util.Map`、`java.util.concurrent.TimeUnit`。
+
+分派器同样要正确实现 `clone()`：Feign 每次调用只 `clone()` 一次，因此 clone 必须给出**干净的尝试计数**，否则并发请求会互相消耗重试次数。
+
+#### 9.8.6 四个必须注意的坑
+
+| 坑 | 说明 |
+|---|---|
+| `new Retryer.Default()` 无参构造 | 是 **5 次尝试**且不限方法。想沿用 starter 的 2 次上限就显式写 `new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2)` |
+| `clone()` 返回 `this` | `Retryer.Default` 的尝试次数是**实例字段**，共享会让并发请求互相偷走重试次数——本该重试的请求可能一次都不重试 |
+| 令牌过期重放会先等 1 秒 | Starter 的 `ErrorDecoder` 抛出 `RetryableException` 时设了 `retryAfter = now + 1s`，`Retryer.Default` 会照此等待（上限 `maxPeriod`）。不接受这 1 秒延迟的自定义 `Retryer` 可以忽略 `retryAfter`，改用自己的退避节奏 |
+| 数组顺序写反 | 上下文里出现两个 `Retryer`，按类型查找失败 → 启动即失败。自定义配置类必须排在 `FeignClientConfig` 前面；顺序无法保证时给自定义 `Retryer` 加 `@Primary` |
+
+#### 9.8.7 速查
+
+| 需求 | 做法 |
+|---|---|
+| 默认：只重放读请求 | 什么都不配 |
+| 完全关闭重放 | `Retryer.NEVER_RETRY` |
+| 放开写请求重放（服务端幂等） | `new Retryer.Default(100, 1000, 2)` |
+| 只改次数/退避，保留只读限制 | 自定义 `Retryer` + 自行实现方法过滤（[9.8.4](#984-三个常用场景) 场景 C） |
+| 一个客户端多个服务、各自策略 | 自定义 `Retryer` 按 `request.url()` 分派（[9.8.5](#985-进阶按方法或按目标服务分派)） |
+| 只重放读请求、但令牌过期不重放 | 自定义 `Retryer` 判断 `e.retryAfter() != null`（传输错误的 `RetryableException` 该字段为 `null`，令牌过期重放非 `null`）后决定是否放行 |
 
 ---
 
