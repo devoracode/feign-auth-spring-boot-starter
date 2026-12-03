@@ -1180,6 +1180,7 @@ auth:
 - Starter 的 `ErrorDecoder` 最多保留错误响应正文的前 **64 KiB**，按实际读取的字节计，不依赖 `Content-Length`。正文超限或读取失败时，已读前缀只用于异常诊断，不据此驱逐令牌；HTTP 状态码命中仍按原规则处理。
 - `expired-token-statuses` 一旦配置就**完全替换**默认值，不会与 `[401, 421, 423]` 合并。留空（`[]`）时默认仍然生效。
 - 因为该列表同时用于匹配 HTTP 码与业务码，配置了 `response-status-field` 时允许填写业务状态码（如 `10001`、`-1`）；未配置时启动校验要求取值落在 100–599 之间，以拦截 `4010` 这类笔误。
+- 命中**业务状态码**时，异常本体的 `e.status()` 仍是 **HTTP 状态码**；业务状态码只出现在消息里（`returned 10001, ...`）。业务码不是 HTTP 码，写进 `e.status()` 会让使用方按状态码分支的逻辑走错分支，也与 `e.getCause().status()` 对不上。
 
 此上限只约束 Starter 的错误解码器。如果底层客户端或 Feign 的 `HEADERS` / `FULL` 日志先缓冲整段正文，解码器无法限制这部分内存开销；生产环境建议使用 `BASIC` 或 `NONE` 日志级别。
 
@@ -1816,6 +1817,8 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | 远端返回 4xx/5xx | 远端的真实状态码 | 有 | 有（最多 64 KiB 的正文前缀） |
 | 令牌端点返回非 2xx | 令牌端点的状态码 | 无 | 无 |
 | 锁超时、缓存故障、序列化失败等本地失败 | `-1`（无 HTTP 响应） | 无 | 无 |
+
+`e.status()` 一律是 **HTTP 状态码**。用 `response-status-field` 判定令牌过期时命中的是业务状态码（如 `10001`），它只出现在异常消息里，不进 `e.status()`。
 
 `cause` 链里仍然是 Feign 按状态码构造的原始 `FeignException`（`BadRequest` / `NotFound` 等子类），既有读 `getCause()` 的代码不受影响。
 

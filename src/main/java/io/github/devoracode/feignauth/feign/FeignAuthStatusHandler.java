@@ -20,7 +20,6 @@ import org.springframework.util.Assert;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
 
@@ -211,33 +210,40 @@ final class FeignAuthStatusHandler {
 			if (log.isWarnEnabled()) {
 				log.warn(message);
 			}
-			return remoteError(methodKey, boundedResponse(response, bodyPreview), message, detectedStatus);
+			return remoteError(methodKey, boundedResponse(response, bodyPreview), message);
 		}
 		String message = failureMessage(resolved.getServiceName(), detectedStatus, "OAuth2 token cache evicted");
 		if (log.isWarnEnabled()) {
 			log.warn(message);
 		}
 		Date retryAfter = new Date(System.currentTimeMillis() + 1000L);
-		return new RetryableException(detectedStatus, message, response.request().httpMethod(), retryAfter,
+		// 异常本体的状态码是 HTTP 状态码：业务状态码（来自 response-status-field）只出现在消息里，
+		// 否则 e.status() 会返回 10001 这类业务码，与 cause.status() 的 HTTP 码对不上
+		return new RetryableException(response.status(), message, response.request().httpMethod(), retryAfter,
 				response.request());
 	}
 
 	/** 远程错误的对外说明：异常类型与文案都属于契约，新增状态码只需要往表里加一行。 */
 	private static FeignAuthTokenException remoteFailure(String methodKey, Response response, String serviceName,
 			int status) {
-		return remoteError(methodKey, response, failureMessage(serviceName, status, adviceFor(status)), status);
+		return remoteError(methodKey, response, failureMessage(serviceName, status, adviceFor(status)));
 	}
 
 	/**
 	 * 远端错误：cause 仍是 Feign 按状态码构造的 {@code FeignException}（保持 {@code getCause()} 的
 	 * 既有行为），异常本体再带上状态码、请求与响应正文——使用方的 {@code catch (FeignException)}、
 	 * {@code e.status()}、{@code e.request()}、{@code e.contentUTF8()} 都能直接用。
+	 *
+	 * <p>状态码取自 {@code response.status()}，即 <b>HTTP 状态码</b>：判定令牌过期时命中的
+	 * 业务状态码（来自 {@code response-status-field}，如 10001）只保留在消息里。否则
+	 * {@code e.status()} 返回业务码、{@code e.getCause().status()} 返回 HTTP 码，两者对不上，
+	 * 使用方按 {@code e.status()} 分支的逻辑会走错分支。
 	 */
-	private static FeignAuthTokenException remoteError(String methodKey, Response response, String message,
-			int status) {
+	private static FeignAuthTokenException remoteError(String methodKey, Response response, String message) {
 		FeignException cause = FeignException.errorStatus(methodKey, response);
-		byte[] body = cause.responseBody().map(ByteBuffer::array).orElse(null);
-		return new FeignAuthTokenException(status, message, cause.request(), cause, body);
+		// 正文直接取 cause 的字节数组：responseBody() 包出来的 ByteBuffer 是只读或切片时
+		// array() 会抛异常、切片时还会带上多余字节
+		return new FeignAuthTokenException(response.status(), message, cause.request(), cause, cause.content());
 	}
 
 	/** 组装包含逻辑服务名、状态和排查提示的异常消息。 */

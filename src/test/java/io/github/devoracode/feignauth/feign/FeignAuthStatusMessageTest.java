@@ -163,6 +163,61 @@ class FeignAuthStatusMessageTest {
 		assertThat(body.bytesRead()).isEqualTo(MAX_ERROR_BODY_BYTES + 1);
 	}
 
+	@Test
+	void businessStatusFromTheBodyNeverBecomesTheExceptionStatus() {
+		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
+		service.getAuth().setResponseStatusField("code");
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(false);
+		Response response = response(200, BASE_URL + MEASURE_PATH).toBuilder()
+				.body(EXPIRED_BODY, StandardCharsets.UTF_8).build();
+
+		Exception exception = handler("measure", service, tokenFetcher).handle("MeasureClient#get", response);
+
+		// 业务状态码（421）只出现在消息里：e.status() 必须是 HTTP 状态码，否则使用方按
+		// e.status() 分支的逻辑会走错分支，与 cause.status() 也对不上
+		assertThat(exception).isInstanceOf(FeignAuthTokenException.class);
+		assertThat(((FeignAuthTokenException) exception).status()).isEqualTo(200);
+		assertThat(feignCause(exception, 200).status()).isEqualTo(200);
+		assertThat(messageOf(exception)).contains("421")
+				.contains("OAuth2 token eviction skipped (cooldown or cache empty), request not retried");
+	}
+
+	@Test
+	void businessStatusCodeIsReportedInTheMessageButNotAsTheHttpStatus() {
+		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
+		service.getAuth().setResponseStatusField("code");
+		service.getAuth().getExpiredTokenStatuses().add(10001);
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(false);
+		Response response = response(200, BASE_URL + MEASURE_PATH).toBuilder()
+				.body("{\"code\":10001}", StandardCharsets.UTF_8).build();
+
+		Exception exception = handler("measure", service, tokenFetcher).handle("MeasureClient#get", response);
+
+		assertThat(exception).isInstanceOf(FeignAuthTokenException.class);
+		assertThat(((FeignAuthTokenException) exception).status()).isEqualTo(200);
+		assertThat(feignCause(exception, 200).status()).isEqualTo(200);
+		assertThat(messageOf(exception)).contains("10001");
+	}
+
+	@Test
+	void replayableExceptionAlsoCarriesTheHttpStatusNotTheBusinessStatus() {
+		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
+		service.getAuth().setResponseStatusField("code");
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(true);
+		Response response = response(200, BASE_URL + MEASURE_PATH).toBuilder()
+				.body(EXPIRED_BODY, StandardCharsets.UTF_8).build();
+
+		Exception exception = handler("measure", service, tokenFetcher).handle("MeasureClient#get", response);
+
+		// 重放路径与上面同口径：业务状态码在消息里，异常本体的状态码是 HTTP 状态码
+		assertThat(exception).isInstanceOf(RetryableException.class);
+		assertThat(((RetryableException) exception).status()).isEqualTo(200);
+		assertThat(messageOf(exception)).contains("421");
+	}
+
 	// ── 远程正文的读取 ──────────────────────────────────────────────────────
 
 	@Test
