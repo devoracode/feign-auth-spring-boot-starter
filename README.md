@@ -541,7 +541,7 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | 配置键 | 类型 | 默认值 | 含义 |
 |---|---|---|---|
 | `provider` | String | `local` | 缓存与锁的实现：`local` 或 `redis`（忽略大小写） |
-| `redis.key-prefix` | String | `feign-auth:` | Redis 键前缀；不能为 `null` |
+| `redis.key-prefix` | String | `feign-auth:` | Redis 键前缀（命名空间）；不能为 `null`。实现会自行拼 `token:` 与 `lock:`，前缀里不要重复这两个后缀 |
 | `redis.lock-max-retries` | int | `60` | 获取 Redis 锁失败后的最大重试次数；`0` 表示只尝试一次 |
 | `redis.lock-ttl-seconds` | long | `30` | 成功获取 Redis 锁后的租期，单位为秒；必须大于 `0` |
 | `redis.lock-wait-timeout` | Duration | `10s` | 获取 Redis 锁的最长等待时间；必须 ≥ 1ms。本地锁固定等待 10 秒，不受此项影响 |
@@ -554,6 +554,8 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 |---|---|---|
 | Token 缓存 | `{key-prefix}token:{serviceName}:{clientId}` | `feign-auth:token:order-service:my-client` |
 | 分布式锁 | `{key-prefix}lock:{serviceName}:{clientId}` | `feign-auth:lock:order-service:my-client` |
+
+`key-prefix` 是这两个命名空间的**前缀**：`token:` 与 `lock:` 由实现自行拼接，前缀里再写一遍会叠成 `feign-auth:token:token:...`，且令牌键与锁键会落进同一个命名空间。
 
 存储与锁的实现细节见 [9.2](#92-缓存机制) 与 [9.3](#93-锁机制)。
 

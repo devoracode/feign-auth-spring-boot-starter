@@ -13,7 +13,9 @@ feign-auth:
     provider: redis
 
     redis:
-      key-prefix: "feign-auth:token:"
+      # 键前缀是「命名空间前缀」：实现会自己拼 token:（令牌）与 lock:（分布式锁）。
+      # 前缀里再写一遍会叠成 feign-auth:token:token:...，且令牌键与锁键会落进同一个命名空间
+      key-prefix: "feign-auth:demo:"
       lock-max-retries: 8
       lock-ttl-seconds: 45
 

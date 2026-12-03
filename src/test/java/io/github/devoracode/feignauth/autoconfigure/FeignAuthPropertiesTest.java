@@ -33,7 +33,7 @@ class FeignAuthPropertiesTest {
 		// 全局项现在直接挂在 feign-auth 下，缩进写错会静默绑不上并保持默认值
 		assertThat(properties.getCache().getProvider()).isEqualTo("redis");
 		FeignAuthProperties.Redis redis = properties.getCache().getRedis();
-		assertThat(redis.getKeyPrefix()).isEqualTo("feign-auth:token:");
+		assertThat(redis.getKeyPrefix()).isEqualTo("feign-auth:demo:");
 		assertThat(redis.getLockMaxRetries()).isEqualTo(8);
 		assertThat(redis.getLockTtlSeconds()).isEqualTo(45L);
 
@@ -54,6 +54,24 @@ class FeignAuthPropertiesTest {
 		assertThat(consAuth.resolveHeaderName()).isEqualTo("Authorization");
 		assertThat(consAuth.getValue()).isEqualTo("sk-xxxxxxxxxxxxxxxx");
 		assertThat(consAuth.getPathPrefixes()).containsExactly("/api/orders");
+	}
+
+	@Test
+	void demoKeyPrefixDoesNotDuplicateTheRedisKeySuffixes() throws Exception {
+		// RedisTokenStore 拼 token:、RedisLockProvider 拼 lock:，前缀是它们之上的命名空间。
+		// 前缀里再写一遍这两个后缀，实际键会叠成 feign-auth:token:token:... 与
+		// feign-auth:token:lock:...——令牌键与锁键还会落进同一个命名空间
+		MutablePropertySources propertySources = new MutablePropertySources();
+		YamlPropertySourceLoader loader = new YamlPropertySourceLoader();
+		loader.load("application-demo", new ClassPathResource("application-demo.yml"))
+				.forEach(propertySources::addLast);
+
+		FeignAuthProperties properties = new Binder(ConfigurationPropertySources.from(propertySources))
+				.bind("feign-auth", Bindable.of(FeignAuthProperties.class))
+				.orElseThrow(IllegalStateException::new);
+
+		String keyPrefix = properties.getCache().getRedis().getKeyPrefix();
+		assertThat(keyPrefix).doesNotEndWith("token:").doesNotEndWith("lock:");
 	}
 
 	@Test
