@@ -1410,7 +1410,7 @@ public class PerServiceRetryConfig {
 |---|---|
 | `new Retryer.Default()` 无参构造 | 是 **5 次尝试**且不限方法。想沿用 starter 的 2 次上限就显式写 `new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2)` |
 | `clone()` 返回 `this` | `Retryer.Default` 的尝试次数是**实例字段**，共享会让并发请求互相偷走重试次数——本该重试的请求可能一次都不重试 |
-| 令牌过期重放会先等 1 秒 | Starter 的 `ErrorDecoder` 抛出 `RetryableException` 时设了 `retryAfter = now + 1s`，`Retryer.Default` 会照此等待（上限 `maxPeriod`）。不接受这 1 秒延迟的自定义 `Retryer` 可以忽略 `retryAfter`，改用自己的退避节奏 |
+| 令牌过期重放不额外等待 | Starter 抛 `RetryableException` 时把 `retryAfter` 设为**当前时刻**，重放随即发生：取号是在重放时同步完成的（新令牌就在那次请求里取到），固定等 1 秒只是白等；「401→刷新→401」的循环由 30 秒驱逐冷却兜住。`retryAfter` 仍保持非 null（自定义 `Retryer` 用它区分令牌过期重放与传输失败，见速查表），`Retryer.Default` 遇到已到点的时刻不会睡 |
 | 数组顺序写反 | 上下文里出现两个 `Retryer`，按类型查找失败 → 启动即失败。自定义配置类必须排在 `FeignClientConfig` 前面；顺序无法保证时给自定义 `Retryer` 加 `@Primary` |
 
 #### 9.8.7 速查

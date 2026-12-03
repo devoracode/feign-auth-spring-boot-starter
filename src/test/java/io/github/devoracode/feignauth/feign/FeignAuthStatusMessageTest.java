@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -114,6 +115,8 @@ class FeignAuthStatusMessageTest {
 		Throwable exception = catchThrowable(client::read);
 
 		assertThat(exception).isInstanceOf(RetryableException.class);
+		// 这里的 retryAfter 来自响应头 Retry-After: 1（Feign 的 ErrorDecoder.Default 读的），
+		// 不是 starter 自己设的——302 属于非 4xx/5xx，starter 交回默认解码器
 		assertThat(((RetryableException) exception).retryAfter()).isNotNull();
 		assertThat(feignCause(exception, 302).contentUTF8()).startsWith(EXPIRED_BODY).hasSize(MAX_ERROR_BODY_BYTES);
 		assertThat(body.bytesRead()).isEqualTo(MAX_ERROR_BODY_BYTES + 1);
@@ -142,6 +145,11 @@ class FeignAuthStatusMessageTest {
 				.handle("MeasureClient#get", response(401, BASE_URL + MEASURE_PATH, body));
 
 		assertThat(exception).isInstanceOf(RetryableException.class);
+		// 重放不额外等待：retryAfter 取当前时刻，Retryer 遇到已到点的时刻不会睡。
+		// 但它必须保持非 null —— 自定义 Retryer 靠它区分「令牌过期重放」与「传输失败」
+		Date retryAfter = ((RetryableException) exception).retryAfter();
+		assertThat(retryAfter).isNotNull();
+		assertThat(retryAfter.getTime()).isLessThanOrEqualTo(System.currentTimeMillis());
 		assertThat(messageOf(exception)).isEqualTo("FeignAuth: service 'measure' returned 401, OAuth2 token cache evicted");
 		assertThat(body.bytesRead()).isZero();
 	}

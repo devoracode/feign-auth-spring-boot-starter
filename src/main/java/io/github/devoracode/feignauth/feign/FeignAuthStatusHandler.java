@@ -216,7 +216,15 @@ final class FeignAuthStatusHandler {
 		if (log.isWarnEnabled()) {
 			log.warn(message);
 		}
-		Date retryAfter = new Date(System.currentTimeMillis() + 1000L);
+		// 重放不额外等待：retryAfter 取当前时刻，Retryer 随即重放。
+		//
+		// 取号是在重放时同步完成的（新令牌就在那次请求里取到），固定等 1 秒只是白等；
+		// 「401→刷新→401」的循环由 30 秒驱逐冷却兜住，不靠这个等待。
+		//
+		// retryAfter 保持非 null：自定义 Retryer 用「e.retryAfter() != null」区分
+		// 「令牌过期重放」与「传输失败」（README §9.8 的速查表里有这个技巧）。
+		// Retryer.Default 遇到已到点的时刻不会睡，负的间隔同样不睡。
+		Date retryAfter = new Date();
 		// 异常本体的状态码是 HTTP 状态码：业务状态码（来自 response-status-field）只出现在消息里，
 		// 否则 e.status() 会返回 10001 这类业务码，与 cause.status() 的 HTTP 码对不上
 		return new RetryableException(response.status(), message, response.request().httpMethod(), retryAfter,
