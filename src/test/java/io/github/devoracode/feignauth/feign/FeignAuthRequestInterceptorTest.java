@@ -4,9 +4,12 @@ import ch.qos.logback.classic.Level;
 import feign.RequestTemplate;
 import feign.Target;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
+import io.github.devoracode.feignauth.header.HeaderCustomizer;
 import io.github.devoracode.feignauth.header.HeaderManager;
+import io.github.devoracode.feignauth.header.RequestContext;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpHeaders;
 
 import java.util.Collections;
 
@@ -248,6 +251,122 @@ class FeignAuthRequestInterceptorTest {
 		assertThat(warnings.contains(Level.WARN, "warned once")).isFalse();
 	}
 		
+	@Test
+	void customizerOverwritingTheAuthHeaderIsReportedButStillWins() {
+		FeignAuthProperties.Service service = service("api-key", auth -> {
+			auth.setHeaderName("Authorization");
+			auth.setValue("sk-real");
+		});
+		FeignAuthRequestInterceptor interceptor = interceptorWithCustomizer(service,
+				settingHeader("Authorization", "Bearer someone-else"));
+		RequestTemplate template = template("https://api.example.com", "/api/orders/1");
+
+		LogCaptures warnings = LogCaptures.attach(FeignAuthRequestInterceptor.class);
+		try {
+			interceptor.apply(template);
+		}
+		finally {
+			warnings.detach();
+		}
+
+		// 定制器跑在认证头之后、合并时又是「先清除同名再写入」：同名会把凭证顶掉，
+		// 请求带着错误凭证发出、远端只回 401，本地原本毫无线索。starter 不改写使用方的值，
+		// 但必须留下痕迹
+		assertThat(warnings.contains(Level.WARN, "Authorization")).isTrue();
+		assertThat(warnings.contains(Level.WARN, "order")).isTrue();
+		assertThat(template.headers().get("Authorization")).containsExactly("Bearer someone-else");
+	}
+
+	@Test
+	void customizerOverwritingTheAuthHeaderWithDifferentCaseIsReported() {
+		FeignAuthProperties.Service service = service("api-key", auth -> {
+			auth.setHeaderName("Authorization");
+			auth.setValue("sk-real");
+		});
+		FeignAuthRequestInterceptor interceptor = interceptorWithCustomizer(service,
+				settingHeader("authorization", "Bearer someone-else"));
+		RequestTemplate template = template("https://api.example.com", "/api/orders/1");
+
+		LogCaptures warnings = LogCaptures.attach(FeignAuthRequestInterceptor.class);
+		try {
+			interceptor.apply(template);
+		}
+		finally {
+			warnings.detach();
+		}
+
+		// HTTP 头名不区分大小写：定制器写 authorization 同样会顶掉 Authorization
+		assertThat(warnings.contains(Level.WARN, "Authorization")).isTrue();
+	}
+
+	@Test
+	void staticRequestHeaderWithTheAuthHeaderNameIsReported() {
+		// 静态 request-headers 与认证头同名同样是覆盖（README 已写明「不要使用同名键」），
+		// 这里也留一条 WARN
+		FeignAuthProperties.Service service = service("api-key", auth -> {
+			auth.setHeaderName("Authorization");
+			auth.setValue("sk-real");
+			auth.setRequestHeaders(Collections.singletonMap("Authorization", "Bearer static"));
+		});
+		FeignAuthRequestInterceptor interceptor = interceptorWith(service, null);
+		RequestTemplate template = template("https://api.example.com", "/api/orders/1");
+
+		LogCaptures warnings = LogCaptures.attach(FeignAuthRequestInterceptor.class);
+		try {
+			interceptor.apply(template);
+		}
+		finally {
+			warnings.detach();
+		}
+
+		assertThat(warnings.contains(Level.WARN, "Authorization")).isTrue();
+		assertThat(template.headers().get("Authorization")).containsExactly("Bearer static");
+	}
+
+	@Test
+	void noWarningWhenTheAuthHeaderIsNotOverwritten() {
+		FeignAuthProperties.Service service = service("api-key", auth -> {
+			auth.setHeaderName("Authorization");
+			auth.setValue("sk-real");
+		});
+		FeignAuthRequestInterceptor interceptor = interceptorWithCustomizer(service,
+				settingHeader("X-App-Id", "my-app"));
+		RequestTemplate template = template("https://api.example.com", "/api/orders/1");
+
+		LogCaptures warnings = LogCaptures.attach(FeignAuthRequestInterceptor.class);
+		try {
+			interceptor.apply(template);
+		}
+		finally {
+			warnings.detach();
+		}
+
+		assertThat(warnings.count(Level.WARN)).isZero();
+		assertThat(template.headers().get("Authorization")).containsExactly("sk-real");
+	}
+
+	private static HeaderCustomizer settingHeader(String name, String value) {
+		return new HeaderCustomizer() {
+			@Override
+			public boolean supports(String serviceName, FeignAuthProperties.Service candidate) {
+				return true;
+			}
+
+			@Override
+			public void customize(RequestContext context, HttpHeaders headers) {
+				headers.set(name, value);
+			}
+		};
+	}
+
+	private static FeignAuthRequestInterceptor interceptorWithCustomizer(FeignAuthProperties.Service service,
+			HeaderCustomizer customizer) {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getServices().put("order", service);
+		return new FeignAuthRequestInterceptor(new ServiceMatcher(properties), null,
+				new HeaderManager(Collections.singletonList(customizer)), properties);
+	}
+
 	private static FeignAuthRequestInterceptor interceptorWith(FeignAuthProperties.Service service,
 			TokenFetcher tokenFetcher) {
 		FeignAuthProperties properties = new FeignAuthProperties();

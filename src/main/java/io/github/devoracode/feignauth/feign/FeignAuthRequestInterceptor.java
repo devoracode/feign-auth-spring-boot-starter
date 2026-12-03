@@ -164,6 +164,36 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
             });
             this.injectedHeaders.put(template, injected);
         }
+        warnIfAuthHeaderLost(before, template.headers(), authHeader, resolved.getServiceName());
+    }
+
+    /**
+     * 认证头被顶掉或被移除时记一条 WARN。
+     *
+     * <p>{@code request-headers} 与定制器都跑在认证头之后，合并进模板时又是「先清除同名
+     * Header 再写入」——同名即覆盖：请求带着错误凭证发出，远端只回 401，本地毫无线索。
+     * starter 不替使用方改回去（那是它的本意），但必须留下痕迹。
+     *
+     * <p>{@code RequestTemplate#headers()} 返回的是大小写不敏感的快照（{@code TreeMap} +
+     * {@code CASE_INSENSITIVE_ORDER}），所以写 {@code authorization} 同样会被算作顶掉了
+     * {@code Authorization}。
+     */
+    private static void warnIfAuthHeaderLost(Map<String, Collection<String>> before,
+                                              Map<String, Collection<String>> after, String authHeader,
+                                              String serviceName) {
+        if (!log.isWarnEnabled()) {
+            return;
+        }
+        Collection<String> original = before.get(authHeader);
+        if (original == null) {
+            return;
+        }
+        Collection<String> current = after.get(authHeader);
+        if (current == null || !current.equals(original)) {
+            log.warn("FeignAuth: the auth header '{}' for service '{}' was overwritten or removed by a"
+                + " same-named request-headers entry or HeaderCustomizer; the request is sent without the"
+                + " intended credential", authHeader, serviceName);
+        }
     }
 
     /** 清除本拦截器为当前模板登记的头，避免重放时继续携带旧凭证。 */

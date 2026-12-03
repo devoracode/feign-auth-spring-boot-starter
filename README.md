@@ -914,6 +914,8 @@ feign-auth:
 
 > **⚠️ 写入次序：认证 Header 先写，`request-headers` 与定制器后写。** 最终合并进 `RequestTemplate` 时采用「先清除同名 Header 再写入」，所以如果静态 `request-headers` 的键与 `token-header`（OAuth2）或 `header-name`（API Key）同名，**静态值会覆盖认证值**，请求将以静态值发出。这两处不要使用同名键。
 
+> `HeaderCustomizer` 同名也是覆盖：定制器跑在认证头之后（副本头、签名等用法要读到它），合并时又是「先清除同名再写入」。**认证头被顶掉时——静态 `request-headers` 同名、或定制器改写——starter 会记一条 WARN**，点名是哪个头、哪个服务；但覆盖方的值**仍然生效**，请求会带着它发出（远端只回 401，本地原本毫无线索）。头名按**大小写不敏感**比较：写 `X-Token` 同样会顶掉 `x-token`。
+
 `request-headers` 与 `token-request-headers` 各管各的，**不会**自动互相带过去，需要两边都带就分别写两份。
 
 > Header 本身不会重复叠加：同名 header 在合并进 `RequestTemplate` 前会先清除旧值。
