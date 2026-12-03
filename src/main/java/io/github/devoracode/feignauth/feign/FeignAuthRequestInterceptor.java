@@ -16,6 +16,7 @@ import org.springframework.util.Assert;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -249,6 +250,10 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
             return "<none configured>";
         }
         return services.entrySet().stream()
+            // 按服务名排序：输出顺序不能依赖 Map 的迭代序——配置绑定得到的顺序由哈希分布决定，
+            // 同一份配置两次报错的文本顺序不一致就没法 diff。键可能为 null（程序化装配），
+            // 比较器按 nullsFirst 处理，避免在错误信息构造路径上抛 NPE 盖掉真正的原因
+            .sorted(Map.Entry.comparingByKey(Comparator.nullsFirst(Comparator.naturalOrder())))
             .map(entry -> entry.getKey() + " -> "
                 + (entry.getValue() == null ? "<empty>" : entry.getValue().getBaseUrl()))
             .collect(Collectors.joining(", ", "[", "]"));

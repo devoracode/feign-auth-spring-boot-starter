@@ -10,6 +10,7 @@ import org.springframework.core.env.MutablePropertySources;
 import org.springframework.core.io.ClassPathResource;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -61,6 +62,34 @@ class FeignAuthPropertiesTest {
 		properties.afterPropertiesSet();
 		assertThat(properties.getCache().getRedis().getLockMaxRetries()).isEqualTo(60);
 		assertThat(properties.getCache().getRedis().getLockTtlSeconds()).isEqualTo(30L);
+	}
+
+	@Test
+	void servicesKeepInsertionOrder() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getServices().put("zeta", new FeignAuthProperties.Service());
+		properties.getServices().put("alpha", new FeignAuthProperties.Service());
+
+		// 报错信息里的服务清单依赖这个顺序：HashMap 会退化成哈希序
+		assertThat(properties.getServices()).isInstanceOf(LinkedHashMap.class);
+		assertThat(properties.getServices().keySet()).containsExactly("zeta", "alpha");
+	}
+
+	@Test
+	void boundServicesDoNotFallBackToHashMap() throws Exception {
+		MutablePropertySources propertySources = new MutablePropertySources();
+		YamlPropertySourceLoader loader = new YamlPropertySourceLoader();
+		loader.load("application-demo", new ClassPathResource("application-demo.yml"))
+				.forEach(propertySources::addLast);
+
+		FeignAuthProperties properties = new Binder(ConfigurationPropertySources.from(propertySources))
+				.bind("feign-auth", Bindable.of(FeignAuthProperties.class))
+				.orElseThrow(IllegalStateException::new);
+
+		// 绑定时把配置合并进字段原有的实例，合并结果仍是 LinkedHashMap：
+		// 服务清单的输出顺序不会因为配置绑定而退化成哈希序
+		assertThat(properties.getServices()).isInstanceOf(LinkedHashMap.class);
+		assertThat(properties.getServices().keySet()).contains("measure", "measure-2", "psr", "ast", "cons");
 	}
 
 	@Test

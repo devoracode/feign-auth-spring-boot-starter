@@ -84,6 +84,26 @@ class FeignAuthEffectiveTargetTest {
     }
 
     @Test
+    void unmatchedRequestListsConfiguredServicesInSortedOrder() {
+        FeignAuthProperties properties = new FeignAuthProperties();
+        // 故意乱序插入：清单必须按服务名排序，同一份配置的报错文本才稳定可比对
+        properties.getServices().put("zeta", apiKeyService("https://zeta.example.test", "X-Key", "z"));
+        properties.getServices().put("alpha", apiKeyService("https://alpha.example.test", "X-Key", "a"));
+
+        Client transport = mock(Client.class);
+        Orders orders = Feign.builder()
+            .requestInterceptor(interceptor(properties, new HeaderManager()))
+            .client(transport)
+            .target(Orders.class, CATALOG_URL);
+
+        assertThatThrownBy(() -> orders.list())
+            .isInstanceOf(FeignAuthConfigurationException.class)
+            .hasMessageContaining("configured services: [alpha -> https://alpha.example.test,"
+                + " zeta -> https://zeta.example.test]");
+        verifyNoInteractions(transport);
+    }
+
+    @Test
     void sameAuthorityRequestOutsideTheBasePathIsNotSentByDefault() {
         FeignAuthProperties properties = catalogProperties();
         properties.getServices().get("catalog").setBaseUrl(CATALOG_URL + "/v1");

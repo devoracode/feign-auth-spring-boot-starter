@@ -12,6 +12,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -35,8 +36,12 @@ public class FeignAuthProperties implements InitializingBean {
     /** 未匹配服务时是否拒绝请求。例：{@code properties.setFailOnNoMatch(false); properties.isFailOnNoMatch();}。 */
     private boolean failOnNoMatch = true;
 
-    /** 以逻辑名称为键的服务配置。例：{@code properties.setServices(services); properties.getServices().get("orders");}。 */
-    private Map<String, Service> services = new HashMap<>();
+    /**
+     * 以逻辑名称为键的服务配置。例：{@code properties.setServices(services); properties.getServices().get("orders");}。
+     * <p>用 {@link LinkedHashMap} 保留插入顺序：程序化装配时服务清单按配置顺序输出，
+     * Spring 绑定把配置合并进这个实例后也仍是 {@code LinkedHashMap}，不会退化成哈希序。
+     */
+    private Map<String, Service> services = new LinkedHashMap<>();
 
     /**
      * 在绑定完成后校验 HTTP、缓存和各服务的鉴权选项，错误消息会指出具体配置键。
