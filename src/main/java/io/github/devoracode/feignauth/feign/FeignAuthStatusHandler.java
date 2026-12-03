@@ -241,9 +241,24 @@ final class FeignAuthStatusHandler {
 	 */
 	private static FeignAuthTokenException remoteError(String methodKey, Response response, String message) {
 		FeignException cause = FeignException.errorStatus(methodKey, response);
-		// 正文直接取 cause 的字节数组：responseBody() 包出来的 ByteBuffer 是只读或切片时
-		// array() 会抛异常、切片时还会带上多余字节
-		return new FeignAuthTokenException(response.status(), message, cause.request(), cause, cause.content());
+		return new FeignAuthTokenException(response.status(), message, cause.request(), cause, bodyOf(cause));
+	}
+
+	/**
+	 * 取出远端响应正文。
+	 *
+	 * <p>走 {@code responseBody()} 而不是已废弃的 {@code content()}。缓冲区可能是只读的、也可能
+	 * 是切片：{@code array()} 在前者上抛 {@code ReadOnlyBufferException}，在后者上返回整个底层
+	 * 数组（含切片之前的字节）。按 {@code remaining()} 取长度并复制，位置与长度都不会失真。
+	 */
+	private static byte[] bodyOf(FeignException cause) {
+		return cause.responseBody()
+				.map(buffer -> {
+					byte[] bytes = new byte[buffer.remaining()];
+					buffer.duplicate().get(bytes);
+					return bytes;
+				})
+				.orElse(null);
 	}
 
 	/** 组装包含逻辑服务名、状态和排查提示的异常消息。 */

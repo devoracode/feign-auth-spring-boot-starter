@@ -89,9 +89,15 @@ public class FeignAuthTokenException extends FeignException {
 
     /**
      * 远端响应正文（原始字节）。
+	 *
+	 * <p>父类的这个方法在 feign-core 10.7.4 与 11.10 里都已废弃（推荐用
+	 * {@link #responseBody()}），此处仍覆写是为了不打断既有使用方：2.0.0 的异常通过父类构造器
+	 * 带着正文，{@code e.content()} 读得到；不覆写的话它会退化成 {@code null}。新的代码请用
+	 * {@link #responseBody()} 或 {@link #contentUTF8()}。
      * @return 响应正文；没有正文时返回 {@code null}
      */
     @Override
+	@SuppressWarnings("deprecation")
     public byte[] content() {
         return this.remoteBody;
     }
