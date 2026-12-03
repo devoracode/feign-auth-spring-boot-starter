@@ -133,4 +133,29 @@ class RedisLockProviderTest {
 		assertThat(this.provider.execute("svc:client", () -> "token")).isEqualTo("token");
 	}
 
+	@Test
+	void jitterStillAppliesAfterTheBackoffBaseIsCapped() {
+		// 旧实现把抖动叠在封顶之前再整体截断：基准一旦封顶，间隔就退化成固定的 400ms，
+		// 多实例会在同一时刻重试——恰好抹掉了抖动的意义
+		long min = Long.MAX_VALUE;
+		long max = Long.MIN_VALUE;
+		for (int i = 0; i < 1000; i++) {
+			long interval = RedisLockProvider.nextRetryInterval(400L);
+			min = Math.min(min, interval);
+			max = Math.max(max, interval);
+		}
+
+		assertThat(min).isGreaterThanOrEqualTo(300L);
+		assertThat(max).isLessThanOrEqualTo(500L);
+		// 抖动必须真的生效：采样足够多次后必然覆盖到上下界附近
+		assertThat(min).isLessThan(375L);
+		assertThat(max).isGreaterThan(425L);
+	}
+
+	@Test
+	void backoffDoublesUntilItReachesTheBaseCap() {
+		assertThat(RedisLockProvider.nextRetryInterval(50L)).isBetween(75L, 125L);
+		assertThat(RedisLockProvider.nextRetryInterval(100L)).isBetween(150L, 250L);
+	}
+
 }

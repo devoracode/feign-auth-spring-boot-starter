@@ -21,7 +21,8 @@ public class RedisLockProvider implements LockProvider {
 
     private static final long INITIAL_RETRY_INTERVAL_MS = 50L;
 
-    private static final long MAX_RETRY_INTERVAL_MS = 400L;
+    // 退避「基准值」的上限：基准翻倍到 400ms 后不再增长，抖动叠加在基准之上
+    private static final long MAX_RETRY_BASE_MILLIS = 400L;
 
     private static final String UNLOCK_SCRIPT =
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
@@ -104,11 +105,19 @@ public class RedisLockProvider implements LockProvider {
         redisTemplate.execute(unlockScript, Collections.singletonList(lockKey), requestId);
     }
 
-    /** 指数退避并加入 ±25% 抖动，避免大量实例在同一时刻重试。 */
-    private static long nextRetryInterval(long currentMillis) {
-        long doubled = Math.min(currentMillis * 2L, MAX_RETRY_INTERVAL_MS);
-        long jitter = ThreadLocalRandom.current().nextLong(doubled / 4L + 1L);
-        return Math.min(doubled + jitter, MAX_RETRY_INTERVAL_MS);
+    /**
+     * 指数退避并加入 ±25% 抖动，避免大量实例在同一时刻重试。
+     *
+     * <p>基准值封顶在 {@link #MAX_RETRY_BASE_MILLIS}（400ms），<b>抖动在封顶之后叠加</b>。
+     * 先叠抖动再整体截断会把抖动整段削掉：基准一旦封顶，间隔就退化成固定的 400ms——
+     * 恰好抹掉了抖动要解决的「多实例在同一时刻重试」问题。叠加后稳态间隔落在 300~500ms。
+     *
+     * <p>包内可见，供单元测试校验退避与抖动的取值范围。
+     */
+    static long nextRetryInterval(long currentMillis) {
+        long base = Math.min(currentMillis * 2L, MAX_RETRY_BASE_MILLIS);
+        long jitterRange = Math.max(1L, base / 4L);
+        return base + ThreadLocalRandom.current().nextLong(-jitterRange, jitterRange + 1L);
     }
 
     /** 回调耗时超过租期时锁已可能被其他实例获得，记录 WARN 便于定位重复取号。 */

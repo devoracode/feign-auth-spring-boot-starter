@@ -1134,7 +1134,7 @@ feign-auth:
 **Redis 锁参数**（配置位于 `feign-auth.cache.redis`，仅影响内置 Redis 锁）：
 
 - 锁租期 `lock-ttl-seconds`：默认 30 秒，从成功获取锁开始计时，不是令牌的缓存 TTL
-- 重试间隔从 50 毫秒指数退避到 400 毫秒，并带 ±25% 抖动，避免大量实例同时重试
+- 重试间隔从 50 毫秒指数退避到 400 毫秒**基准**，并叠加 ±25% 抖动（实际 300~500 毫秒），避免大量实例同时重试。抖动叠在基准封顶**之后**：先叠抖动再截断的话，基准一封顶间隔就退化成固定的 400 毫秒，多实例反而会在同一时刻重试
 - 等待总时长受 `lock-wait-timeout` 限制（默认 10 秒），与 `lock-max-retries` 谁先到达就按谁停止；仍未获取到锁则抛 `Failed to acquire lock for key: <key>`
 - 解锁采用 Lua 脚本原子操作（比对持有者标识后再 `DEL`），避免并发竞态、不会误删他人的锁
 - 仅在成功获取锁后执行解锁；解锁失败只记 WARN，锁会随 TTL 过期
@@ -2032,7 +2032,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | `expires_in` 搜索深度 | `3` 层 | `OAuth2TokenResponseParser` |
 | 本地锁分段数 | `64` | `LocalLockProvider` |
 | 本地锁等待上限 / Redis 锁默认等待上限 | `10s` / `10s` | `LocalLockProvider` / `FeignAuthProperties.Redis` |
-| Redis 锁 TTL / 退避 | `30` 秒 / `50ms` → `400ms`（±25% 抖动） | `RedisLockProvider` |
+| Redis 锁 TTL / 退避 | `30` 秒 / `50ms` → `400ms` 基准（±25% 抖动，实际 300~500ms） | `RedisLockProvider` |
 | 默认 Retryer | 仅 `GET`、`HEAD`、`OPTIONS`；最多 `2` 次尝试，初始退避参数 `100ms`，等待上限 `1s` | `SafeMethodRetryer` |
 | URL 派生值缓存上限 | `256` 条 | `ServiceMatcher` |
 | Token 字段查找顺序 | `access_token` → `accessToken` → `token` | `OAuth2TokenResponseParser` |
