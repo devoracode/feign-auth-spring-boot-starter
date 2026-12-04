@@ -29,8 +29,15 @@ public class ServiceMatcher {
 	/** URL 派生值缓存的条目上限：配置里的 base-url 通常只有几个，动态 target 也不该无界增长 */
 	private static final int MAX_URL_CACHE_ENTRIES = 256;
 
-	private static final Pattern AMBIGUOUS_SCOPED_PATH = Pattern.compile(
-			"/(?:\\.|%2e){1,2}(?=/|$)|[;\\\\]|%(?:2f|3b|5c)", Pattern.CASE_INSENSITIVE);
+	/**
+	 * 请求路径中的歧义段：{@code .} / {@code ..}（含编码）、反斜杠、编码斜杠，以及矩阵参数分隔符 {@code ;}。
+	 * <p>
+	 * {@code ;} 不能只看是否紧邻 {@code ..}：容器先剥掉它再归一化路径，
+	 * {@code /orders/..;/accounts} 会被当成 {@code /orders/../accounts}；而 {@code ..;} 里的点
+	 * 不被 {@code (?=/|$)} 拦住，所以 {@code ;} 与 {@code %3b} 一律按歧义处理。
+	 */
+	private static final Pattern AMBIGUOUS_PATH = Pattern.compile(
+			"/(?:\\.|%2e){1,2}(?=[/;]|$)|[;\\\\]|%(?:2f|3b|5c)", Pattern.CASE_INSENSITIVE);
 
 	private final FeignAuthProperties properties;
 
@@ -66,7 +73,7 @@ public class ServiceMatcher {
 		ResolvedService fallbackMatch = null;
 		int bestFallbackLength = -1;
 		boolean ambiguousFallbackMatch = false;
-		Boolean ambiguousScopedPath = null;
+		Boolean ambiguousPath = null;
 		int validCandidates = 0;
 		StringBuilder invalidConfigs = null;
 
@@ -85,11 +92,15 @@ public class ServiceMatcher {
 			if (relativePath == null) {
 				continue;
 			}
-			if (!basePath.isEmpty()) {
-				if (ambiguousScopedPath == null) {
-					ambiguousScopedPath = AMBIGUOUS_SCOPED_PATH.matcher(requestPath).find();
+			// 凭证作用域由 base-url 路径段或 path-prefixes 限定时，穿越段能把请求送到另一个
+			// 前缀的目录下（/api/orders/../accounts），因此要拦；纯兜底配置的凭证覆盖整个
+			// authority，路径怎么写都在作用域内，不必拦
+			boolean pathScoped = !basePath.isEmpty() || authUsesPathPrefixes(service.getAuth());
+			if (pathScoped) {
+				if (ambiguousPath == null) {
+					ambiguousPath = AMBIGUOUS_PATH.matcher(requestPath).find();
 				}
-				if (ambiguousScopedPath) {
+				if (ambiguousPath) {
 					continue;
 				}
 			}
@@ -174,6 +185,25 @@ public class ServiceMatcher {
 			return authority;
 		}
 		return StringUtils.isBlank(url) ? "" : StringUtils.strip(url).toLowerCase(Locale.ROOT);
+	}
+
+	/** 凭证是否按请求路径选取：API Key 看 auth.path-prefixes，OAuth2 看非默认 Client 的前缀。 */
+	private static boolean authUsesPathPrefixes(FeignAuthProperties.Auth auth) {
+		if (auth == null) {
+			return false;
+		}
+		if (auth.getPathPrefixes() != null && !auth.getPathPrefixes().isEmpty()) {
+			return true;
+		}
+		if (auth.getClients() == null) {
+			return false;
+		}
+		for (FeignAuthProperties.Client client : auth.getClients()) {
+			if (client != null && !client.isDefaultClient()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** 一个 URL 串只解析一次，authority 与 basePath 两个派生值同时得到；null 不入缓存也不报错，与旧实现一致。 */

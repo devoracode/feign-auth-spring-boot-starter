@@ -189,6 +189,36 @@ class ServiceMatcherTest {
 	}
 
 	@Test
+	void ambiguousPathsDoNotSelectCredentialsScopedByPrefixesWithoutBasePath() {
+		// base-url 不带路径时，凭证作用域由 path-prefixes 决定，穿越段同样要拦
+		String baseUrl = "https://api.example.com";
+		ServiceMatcher matcher = new ServiceMatcher(properties(
+				service("order", baseUrl, "api-key", "/api/orders"),
+				service("account", baseUrl, "api-key", "/api/accounts")));
+
+		assertThat(matcher.match(baseUrl, "/api/orders/./1")).isNull();
+		assertThat(matcher.match(baseUrl, "/api/orders/../accounts/1")).isNull();
+		assertThat(matcher.match(baseUrl, "/api/orders/%2e%2e/accounts/1")).isNull();
+		assertThat(matcher.match(baseUrl, "/api/orders/item%2F1")).isNull();
+		assertThat(matcher.match(baseUrl, "/api/orders\\1")).isNull();
+		// ..; 在容器里等价于 ..，;(%3b) 与 .. 组合也要拦住
+		assertThat(matcher.match(baseUrl, "/api/orders/..;/accounts/1")).isNull();
+		assertThat(matcher.match(baseUrl, "/api/orders/%2e%2e%3b/accounts/1")).isNull();
+		assertThat(matcher.match(baseUrl, "/api/orders/1;jsessionid=abc")).isNull();
+		assertThat(matcher.match(baseUrl, "/api/orders/1.0%20beta").getServiceName()).isEqualTo("order");
+	}
+
+	@Test
+	void ambiguousPathsStillMatchPureFallbackWithoutBasePath() {
+		// 兜底凭证覆盖整个 authority，路径怎么写都在作用域内，不做歧义段拦截
+		String baseUrl = "https://api.example.com";
+		ServiceMatcher matcher = new ServiceMatcher(properties(service("default", baseUrl, "api-key")));
+
+		assertThat(matcher.match(baseUrl, "/api/orders/./1").getServiceName()).isEqualTo("default");
+		assertThat(matcher.match(baseUrl, "/api/orders/item%2F1").getServiceName()).isEqualTo("default");
+	}
+
+	@Test
 	void authorityComparisonNormalizesCaseAndDefaultPort() {
 		ServiceMatcher matcher = new ServiceMatcher(properties(
 				service("order", "https://API.example.com", "api-key", "/api/orders")));
