@@ -1110,7 +1110,7 @@ feign-auth:
 **本地缓存特点：**
 
 - 使用 `ConcurrentHashMap` 存储，线程安全
-- 访问过期 Token 时自动清理（懒清理策略），无后台线程
+- 访问过期 Token 时自动清理（懒清理策略），无后台线程；清理只摘掉读到的那个条目（`remove(key, token)`），判断期间并发刷新写入的新令牌不受影响
 - 无需额外依赖
 
 **Redis 缓存特点：**
@@ -1120,7 +1120,8 @@ feign-auth:
 - 容器内**没有** `RedisConnectionFactory` 时（依赖被排除、`RedisAutoConfiguration` 被 exclude 等），启动即抛 `FeignAuthConfigurationException` 并在信息里点名 `feign-auth.cache.provider=redis` 与两种修法（补 Redis 配置或改回 `local`），不再是一句看不出根因的 `NoSuchBeanDefinitionException: TokenStore`
 - 存储格式：键为纯 String（见 [5.7](#57-cache) 的 Key 格式表），值为**固定类型的 JSON**（只含 `accessToken` / `ttl` / `expireAt` 三个字段，不带任何类型元数据），由 starter 自建的 `StringRedisTemplate`（键值均为 `StringRedisSerializer`）读写，令牌 JSON 经内部 `JsonUtils`（固定配置的 `ObjectMapper`）序列化与反序列化，**不借用**容器中已有的 `RedisTemplate` / `StringRedisTemplate` Bean 及其序列化器，因此使用方或其他组件的序列化配置不会破坏令牌读写
 - 令牌条目不写 `@class` 之类的类型信息，读取时也**不以值里的类名决定实例化哪个类**：即使 Redis 被第三方写入（共享实例、弱口令、与其他业务共库等），恶意载荷也只会被拒绝并清理，不会被实例化；早期版本写入的带 `@class` 条目仍可正常读出，无需清缓存
-- 读取到无法反序列化的值（旧格式残留、人为改写、其他业务写入的 JSON 等）会 WARN 后删除该键，并在下次取号时按当前格式重建
+- 读取到已过期条目或无法反序列化的值（旧格式残留、人为改写、其他业务写入的 JSON 等）时，用 Lua 脚本「比对后删除」：仅当键里仍是刚读到的那个值（按 SHA-1 摘要比对）才 `DEL`，避免误删其他实例在 GET 与 DEL 之间写入的新令牌。坏值清理后由下次取号按当前格式重建；令牌明文不进入 Redis 命令日志。清理是惰性的，键的 Redis TTL 仍会兜底过期
+- 模板层读取失败时拿不到原始值做比对，只记 WARN 并返回未命中，不删除该键（避免退化成无条件 `DEL`）
 - 排障时可直接 `GET feign-auth:token:{serviceName}:{clientId}` 查看内容。注意该 JSON 内含**令牌明文**，Redis 实例需按敏感数据要求做访问控制与持久化策略
 - 若使用方同时自备 `TokenStore` 与 `LockProvider`，Redis 连接是否存在都不受影响；只自备其一时，另一侧仍按上述规则快速失败。使用方自备 `TokenFetcher` 时本节的两条校验都不参与——此时 starter 的缓存装配整体让位，容器里没有任何组件消费 `TokenStore` / `LockProvider`
 

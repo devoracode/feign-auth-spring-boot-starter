@@ -9,13 +9,20 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.data.redis.serializer.SerializationException;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -25,6 +32,7 @@ import static org.mockito.Mockito.when;
 class RedisTokenStoreTest {
 
 	private static final long VALID_EXPIRE_AT = 4102444800000L;
+	private static final String REDIS_KEY = "feign-auth:token:svc:client";
 
 	@Test
 	void builtTemplateUsesStringSerializersForKeyAndValue() {
@@ -47,18 +55,19 @@ class RedisTokenStoreTest {
 		// Redis 值可被第三方写入时，类型元数据不得决定实例化哪个类；坏值删除后由下次 put 重建
 		assertThat(store.get("svc:client")).isNull();
 		assertThat(ProbeBean.INSTANTIATED.get()).isFalse();
-		verify(redisTemplate).delete("feign-auth:token:svc:client");
+		verifyConditionalCleanup(redisTemplate, payload);
 	}
 
 	@Test
 	void foreignJsonObjectIsRejectedAndRemovedInsteadOfReadAsEmptyToken() {
 		StringRedisTemplate redisTemplate = mockTemplateWithValues();
-		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client")).thenReturn("{\"orderId\":\"A-1\"}");
+		String payload = "{\"orderId\":\"A-1\"}";
+		when(redisTemplate.opsForValue().get(REDIS_KEY)).thenReturn(payload);
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
 		// 其他业务写在同一 key 上的 JSON 对象必须报错清理，不能读成字段全空的令牌
 		assertThat(store.get("svc:client")).isNull();
-		verify(redisTemplate).delete("feign-auth:token:svc:client");
+		verifyConditionalCleanup(redisTemplate, payload);
 	}
 
 	@Test
@@ -99,7 +108,7 @@ class RedisTokenStoreTest {
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
 		assertThat(store.get("svc:client")).isNull();
-		verify(redisTemplate).delete("feign-auth:token:svc:client");
+		verifyConditionalCleanup(redisTemplate, "not json");
 	}
 
 	@Test
@@ -133,17 +142,19 @@ class RedisTokenStoreTest {
 	}
 
 	@Test
-	void getReturnsNullAndRemovesKeyWhenValueFailsToDeserialize() {
+	void getReturnsNullWithoutDeletingWhenTemplateCannotReadValue() {
 		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
 		@SuppressWarnings("unchecked")
 		ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
 		when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-		when(valueOperations.get("feign-auth:token:svc:client")).thenThrow(new SerializationException("bad json"));
+		when(valueOperations.get(REDIS_KEY)).thenThrow(new SerializationException("bad json"));
 
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
+		// 模板层读失败时拿不到原始值做比对，宁可留给 TTL 兜底也不能无条件删除
 		assertThat(store.get("svc:client")).isNull();
-		verify(redisTemplate).delete("feign-auth:token:svc:client");
+		verify(redisTemplate, never()).delete(REDIS_KEY);
+		verify(redisTemplate, never()).execute(any(RedisScript.class), any(), anyString());
 	}
 
 	@Test
@@ -159,12 +170,15 @@ class RedisTokenStoreTest {
 	@Test
 	void getReturnsNullAndRemovesKeyWhenTokenIsExpired() {
 		StringRedisTemplate redisTemplate = mockTemplateWithValues();
-		when(redisTemplate.opsForValue().get("feign-auth:token:svc:client"))
-				.thenReturn("{\"accessToken\":\"t\",\"ttl\":60,\"expireAt\":1}");
+		String expiredJson = "{\"accessToken\":\"t\",\"ttl\":60,\"expireAt\":1}";
+		when(redisTemplate.opsForValue().get(REDIS_KEY)).thenReturn(expiredJson);
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
 		assertThat(store.get("svc:client")).isNull();
-		verify(redisTemplate).delete("feign-auth:token:svc:client");
+		verifyConditionalCleanup(redisTemplate, expiredJson);
+		// 期望值只传 SHA-1 摘要，令牌明文不进 Redis 命令日志
+		verify(redisTemplate).execute(any(RedisScript.class), eq(Collections.singletonList(REDIS_KEY)),
+				eq("6a19281c0f3b87d82d7f08613fe5ffe4c9841301"));
 	}
 
 	@Test
@@ -204,6 +218,27 @@ class RedisTokenStoreTest {
 		ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
 		when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 		return redisTemplate;
+	}
+
+	/** 断言清理走「比对后删除」脚本，且没有退化成无条件 delete。 */
+	private static void verifyConditionalCleanup(StringRedisTemplate redisTemplate, String observedValue) {
+		verify(redisTemplate, never()).delete(REDIS_KEY);
+		verify(redisTemplate).execute(any(RedisScript.class), eq(Collections.singletonList(REDIS_KEY)),
+				eq(sha1Hex(observedValue)));
+	}
+
+	private static String sha1Hex(String value) {
+		try {
+			byte[] digest = MessageDigest.getInstance("SHA-1").digest(value.getBytes(StandardCharsets.UTF_8));
+			StringBuilder hex = new StringBuilder(digest.length * 2);
+			for (byte b : digest) {
+				hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+			}
+			return hex.toString();
+		}
+		catch (NoSuchAlgorithmException ex) {
+			throw new IllegalStateException("SHA-1 not available", ex);
+		}
 	}
 
 	private static OAuth2AccessToken token() {

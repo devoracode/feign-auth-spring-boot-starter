@@ -4,6 +4,8 @@ import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * {@link LocalTokenStore} 的测试：过期令牌惰性剔除、覆盖写入与 remove 的返回值语义。
@@ -62,6 +64,22 @@ class LocalTokenStoreTest {
 		assertThat(store.get("measure:telemetry").getAccessToken()).isEqualTo("token-telemetry");
 		assertThat(store.remove("measure:telemetry")).isTrue();
 		assertThat(store.get("measure:event").getAccessToken()).isEqualTo("token-event");
+	}
+
+	@Test
+	void concurrentRefreshDuringExpiryCheckSurvivesTheCleanup() {
+		OAuth2AccessToken stale = mock(OAuth2AccessToken.class);
+		store.put("measure:telemetry", stale);
+		OAuth2AccessToken refreshed = token("token-refreshed", System.currentTimeMillis() + 60_000L);
+		// 确定性复现 W2 窗口：isExpired() 求值期间另一线程完成刷新写入，
+		// 随后的清理只能摘掉读到的旧条目，不能无条件 remove(key) 误删新令牌
+		when(stale.isExpired()).thenAnswer(invocation -> {
+			store.put("measure:telemetry", refreshed);
+			return true;
+		});
+
+		assertThat(store.get("measure:telemetry")).isNull();
+		assertThat(store.get("measure:telemetry")).isSameAs(refreshed);
 	}
 
 	private static OAuth2AccessToken token(String accessToken, long expireAt) {

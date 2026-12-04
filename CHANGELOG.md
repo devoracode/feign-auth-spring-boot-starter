@@ -66,12 +66,13 @@
 - **兜底服务冲突误报**：见「变更」第十一条。修复前同一 authority 下配置两个兜底服务会直接启动/请求失败，即使其中一个 `base-url` 更具体
 - **取号客户端重放 IdP 的 Cookie**：内置 HttpClient 此前未关闭 Cookie 管理，Apache HttpClient 默认的 `BasicCookieStore` 是进程级共享的——某个 IdP 在取号响应里下发的 `Set-Cookie`（会话、负载均衡亲和）会被自动重放进之后**所有**取号请求，包括其他服务/客户端的凭证请求，会话串用且请求可能被绑到 IdP 的固定节点。现 `disableCookieManagement()`：不保存、不回传任何 Cookie，取号请求之间彼此独立
 - **空白路径前缀悄悄变成兜底**：`auth.path-prefixes` / `clients[].path-prefixes` 里的 null、空串或纯空白条目归一化后落进 `/` 兜底分支——一条笔误的空串会让该凭证悄悄匹配所有路径，扩大凭证的使用范围且无任何提示。现在启动期按非法配置拒绝，消息点名到具体键（客户端前缀细化到 `clients[i]` 下标）；要匹配所有路径请显式写 `/`。**注意**：此前含空白前缀条目仍能启动的配置现在会启动失败
+- **过期/坏值令牌清理误删并发写入的新令牌（W2 窗口）**：两个内置 `TokenStore` 读到过期条目、Redis 读到无法反序列化的坏值时都是无条件 `remove(key)` / `DEL`——判断期间另一个线程/实例完成刷新并写入新令牌时，这次清理会把**新令牌**删掉，下一个请求只好再取一次号。现改为「比对后删除」：本地缓存用 `ConcurrentHashMap.remove(key, token)` 只摘掉读到的那个条目；Redis 用 Lua 脚本 `GET → sha1hex 比对 → DEL`，过期条目与坏值都走它，仅当键里仍是刚读到的值才删除，且期望值只传 SHA-1 摘要、令牌明文不进命令日志。模板层读取失败时拿不到原始值比对，改为只记 WARN 不删除、交给键 TTL 兜底。后果原本只是多一次 IdP 调用（有 30s 驱逐冷却兜底），此修复消除该窗口
 
 ### 测试
 
-- 新增 `FeignRedisIntegrationTest`（真实 Redis 下的令牌缓存与锁）、`FeignAuthEffectiveTargetTest`（动态 target / 绝对 URL）、`FeignAuthRetryPolicyTest`（只重放读请求）、`OAuth2ExceptionPropagationTest`（异常类型与脱敏）、`JsonUtilsTest`；扩充 `LocalLockProviderTest` / `RedisLockProviderTest`（等待超时、退避与租期告警）
+- 新增 `FeignRedisIntegrationTest`（真实 Redis 下的令牌缓存与锁）、`FeignAuthEffectiveTargetTest`（动态 target / 绝对 URL）、`FeignAuthRetryPolicyTest`（只重放读请求）、`OAuth2ExceptionPropagationTest`（异常类型与脱敏）、`JsonUtilsTest`；扩充 `LocalLockProviderTest` / `RedisLockProviderTest`（等待超时、退避与租期告警）；`LocalTokenStoreTest` / `RedisTokenStoreTest` 补 W2 并发刷新用例（本地用 mock 令牌在 `isExpired()` 求值期间写入新令牌；Redis 断言过期条目与坏值都走比对脚本、钉住 SHA-1 参数、模板层读失败不删除），`FeignRedisIntegrationTest` 补过期条目与坏值「比对后删除」的真实 Redis 用例（CI 腿执行）
 - 取号相关测试统一在用例结束时关闭自建的 `OAuth2TokenRequestClient`（单个关闭失败不阻断其余清理），仅验证路由与缓存驱逐的用例改用模拟客户端，不再启动真实连接池与回收线程
-- 全量测试 `Tests run: 347, Failures: 0, Errors: 0, Skipped: 1`（`target/surefire-reports` 汇总，25 个测试类）；CI 的四个组合（JDK 8 / 17 × Boot 2.2.5 + Feign 10.7.4 / Boot 2.7.18 + Feign 11.10）均已跑通
+- 全量测试 `Tests run: 348, Failures: 0, Errors: 0, Skipped: 1`（`target/surefire-reports` 汇总，25 个测试类）；CI 的四个组合（JDK 8 / 17 × Boot 2.2.5 + Feign 10.7.4 / Boot 2.7.18 + Feign 11.10）均已跑通
 
 ### 2.1.0 升级自查清单
 

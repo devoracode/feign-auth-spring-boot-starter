@@ -6,8 +6,13 @@ import io.github.devoracode.feignauth.support.JsonUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.serializer.SerializationException;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -21,6 +26,13 @@ import java.util.concurrent.TimeUnit;
 public class RedisTokenStore implements TokenStore {
 
     private static final String TOKEN_SUFFIX = "token:";
+
+    // 与读到的值原子比对后才删除：GET 与 DEL 之间别的实例可能已写入新令牌，无条件 DEL 会误删它。
+    // 期望值只传 SHA-1 摘要，令牌明文不进 Redis 命令日志（口径同 RedisLockProvider 的比对解锁）
+    private static final DefaultRedisScript<Long> DELETE_IF_UNCHANGED = new DefaultRedisScript<>(
+            "local v = redis.call('get', KEYS[1]) "
+            + "if v and redis.sha1hex(v) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            Long.class);
 
     private final StringRedisTemplate redisTemplate;
 
@@ -42,32 +54,42 @@ public class RedisTokenStore implements TokenStore {
 
     /**
      * {@inheritDoc}
-     * <p>Redis 按键 TTL 清理过期数据；读取到已过期条目时删除并返回 null，
-     * 读取到无法反序列化的条目时尝试将其删除。
+     * <p>Redis 按键 TTL 清理过期数据；读取到已过期或无法反序列化的条目时，仅当键里仍是本次读到的
+     * 那个值才删除并返回 null，避免误删其他实例在 GET 与 DEL 之间写入的新令牌。
      */
     @Override
     public OAuth2AccessToken get(String key) {
         String fullKey = keyPrefix + TOKEN_SUFFIX + key;
+        String value;
         try {
-            String value = redisTemplate.opsForValue().get(fullKey);
-            if (value == null || value.isEmpty()) {
-                return null;
-            }
-            OAuth2AccessToken token = JsonUtils.fromJson(value, OAuth2AccessToken.class);
-            if (token != null && token.isExpired()) {
-                redisTemplate.delete(fullKey);
-                return null;
-            }
-            return token;
+            value = redisTemplate.opsForValue().get(fullKey);
         }
-        catch (SerializationException | IllegalArgumentException ex) {
-            // 坏值（非法 JSON/旧格式/其他业务的 JSON）会让每次请求都静默重新拉取令牌，
-            // 删除后由 put 以正确格式覆盖
-            log.warn("FeignAuth [redis-store] cannot deserialize key '{}': {}, removing it",
-                    fullKey, ex.getMessage());
-            redisTemplate.delete(fullKey);
+        catch (SerializationException ex) {
+            // 模板层反序列化失败时拿不到原始值做比对，贸然删除会误伤并发写入的新令牌
+            log.warn("FeignAuth [redis-store] cannot read key '{}': {}", fullKey, ex.getMessage());
             return null;
         }
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+
+        OAuth2AccessToken token;
+        try {
+            token = JsonUtils.fromJson(value, OAuth2AccessToken.class);
+        }
+        catch (IllegalArgumentException ex) {
+            // 坏值（非法 JSON/旧格式/其他业务的 JSON）会让每次请求都静默重新拉取令牌，
+            // 比对后删除，再由 put 以正确格式覆盖
+            log.warn("FeignAuth [redis-store] cannot deserialize key '{}': {}, removing it",
+                    fullKey, ex.getMessage());
+            deleteIfUnchanged(fullKey, value);
+            return null;
+        }
+        if (token != null && token.isExpired()) {
+            deleteIfUnchanged(fullKey, value);
+            return null;
+        }
+        return token;
     }
 
     /**
@@ -86,5 +108,26 @@ public class RedisTokenStore implements TokenStore {
     public boolean remove(String key) {
         // 与 RedisLockProvider 一致的兜底：模板由使用方注入，Boolean 结果可能为 null，拆箱前挡掉
         return Boolean.TRUE.equals(redisTemplate.delete(keyPrefix + TOKEN_SUFFIX + key));
+    }
+
+    /** 仅当键里仍是本次读到的值时才删除；重复的清理逻辑集中在此。 */
+    private void deleteIfUnchanged(String fullKey, String value) {
+        redisTemplate.execute(DELETE_IF_UNCHANGED, Collections.singletonList(fullKey), sha1Hex(value));
+    }
+
+    /** SHA-1 十六进制摘要；期望值不进 Redis 命令日志，故不直接传令牌明文。 */
+    private static String sha1Hex(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-1").digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        }
+        catch (NoSuchAlgorithmException ex) {
+            // SHA-1 是 JDK 必须实现的算法
+            throw new IllegalStateException("SHA-1 not available", ex);
+        }
     }
 }

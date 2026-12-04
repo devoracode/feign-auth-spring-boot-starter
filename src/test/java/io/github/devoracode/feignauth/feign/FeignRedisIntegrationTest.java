@@ -8,7 +8,9 @@ import feign.RequestInterceptor;
 import feign.RequestLine;
 import feign.Retryer;
 import feign.codec.ErrorDecoder;
+import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
+import io.github.devoracode.feignauth.oauth2.store.RedisTokenStore;
 import io.github.devoracode.feignauth.oauth2.store.TokenStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -133,6 +135,43 @@ class FeignRedisIntegrationTest {
 		finally {
 			redis.delete(Arrays.asList(ordersTokenKey, fallbackTokenKey, ordersLockKey,
 					redisPrefix + "lock:" + FALLBACK_CACHE_KEY));
+		}
+	}
+
+	@Test
+	void cleanupScriptRunsOnRealRedis() {
+		int redisPort = Integer.parseInt(System.getProperty(REDIS_PORT_PROPERTY));
+		LettuceConnectionFactory factory = new LettuceConnectionFactory(
+				new RedisStandaloneConfiguration("127.0.0.1", redisPort));
+		factory.afterPropertiesSet();
+		try {
+			StringRedisTemplate redis = new StringRedisTemplate(factory);
+			String prefix = "feign-auth-it:" + UUID.randomUUID() + ":";
+			FeignAuthProperties.Redis config = new FeignAuthProperties.Redis();
+			config.setKeyPrefix(prefix);
+			RedisTokenStore store = new RedisTokenStore(redis, config);
+			String tokenKey = prefix + "token:svc:client";
+			try {
+				// expireAt 已过期而 Redis TTL 仍很长：读取路径必须走「比对后删除」的 Lua 清理，
+				// 真实 Redis 上验证脚本可执行、参数序列化正确、匹配时确实删键
+				redis.opsForValue().set(tokenKey, "{\"accessToken\":\"t\",\"ttl\":300,\"expireAt\":1}",
+						300, TimeUnit.SECONDS);
+
+				assertThat(store.get("svc:client")).isNull();
+				assertThat(redis.hasKey(tokenKey)).isFalse();
+
+				// 无法反序列化的坏值走同一条脚本：同样只在键仍是刚读到的值时删除
+				redis.opsForValue().set(tokenKey, "not json", 300, TimeUnit.SECONDS);
+
+				assertThat(store.get("svc:client")).isNull();
+				assertThat(redis.hasKey(tokenKey)).isFalse();
+			}
+			finally {
+				redis.delete(tokenKey);
+			}
+		}
+		finally {
+			factory.destroy();
 		}
 	}
 

@@ -18,7 +18,8 @@ public class LocalTokenStore implements TokenStore {
     public OAuth2AccessToken get(String key) {
         OAuth2AccessToken token = cache.get(key);
         if (token != null && token.isExpired()) {
-            cache.remove(key);
+            // 只摘掉读到的这个条目：判断期间别的线程可能已刷新写入新令牌，无条件 remove 会误删它
+            cache.remove(key, token);
             return null;
         }
         return token;
