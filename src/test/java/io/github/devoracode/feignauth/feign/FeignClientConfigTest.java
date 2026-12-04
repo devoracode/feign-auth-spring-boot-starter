@@ -3,6 +3,7 @@ package io.github.devoracode.feignauth.feign;
 import ch.qos.logback.classic.Level;
 import feign.RetryableException;
 import feign.Retryer;
+import feign.codec.ErrorDecoder;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.header.HeaderManager;
@@ -142,6 +143,51 @@ class FeignClientConfigTest {
 	// ── 辅助方法 ──────────────────────────────────────────────────────────
 
 	@Test
+	void userDefinedErrorDecoderReplacesDefaultWhenRegisteredFirst() {
+		ErrorDecoder custom = (methodKey, response) -> new IllegalStateException("custom");
+
+		AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+		FeignAuthProperties properties = new FeignAuthProperties();
+		context.registerBean(FeignAuthProperties.class, () -> properties);
+		context.registerBean(ServiceMatcher.class, () -> new ServiceMatcher(properties));
+		context.registerBean(HeaderManager.class, () -> new HeaderManager());
+		context.registerBean(ErrorDecoder.class, () -> custom);
+		context.registerBean(TokenFetcher.class, () -> mock(TokenFetcher.class));
+		context.register(FeignClientConfig.class);
+		context.refresh();
+
+		try {
+			assertThat(context.getBeansOfType(ErrorDecoder.class).values()).containsExactly(custom);
+		}
+		finally {
+			context.close();
+		}
+	}
+
+	@Test
+	void configurationClassErrorDecoderReplacesDefaultWhenListedFirst() {
+		// 复刻 @FeignClient(configuration = {ServiceConfig.class, FeignClientConfig.class})：
+		// 自定义配置类排在前面时，它声明的 ErrorDecoder 生效且不会出现两个同类型候选
+		AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+		context.registerBean(FeignAuthProperties.class, () -> new FeignAuthProperties());
+		context.registerBean(ServiceMatcher.class,
+				() -> new ServiceMatcher(context.getBean(FeignAuthProperties.class)));
+		context.registerBean(HeaderManager.class, () -> new HeaderManager());
+		context.registerBean(TokenFetcher.class, () -> mock(TokenFetcher.class));
+		context.register(CustomErrorDecoderConfig.class);
+		context.register(FeignClientConfig.class);
+		context.refresh();
+
+		try {
+			assertThat(context.getBeansOfType(ErrorDecoder.class).values()).hasSize(1);
+			assertThat(context.getBean(ErrorDecoder.class)).isSameAs(context.getBean("customErrorDecoder"));
+		}
+		finally {
+			context.close();
+		}
+	}
+
+	@Test
 	void userDefinedRetryerReplacesDefaultWhenRegisteredFirst() {
 		Retryer custom = new Retryer() {
 			@Override
@@ -256,6 +302,16 @@ class FeignClientConfigTest {
 					return this;
 				}
 			};
+		}
+
+	}
+
+	@Configuration
+	static class CustomErrorDecoderConfig {
+
+		@Bean
+		public ErrorDecoder customErrorDecoder() {
+			return (methodKey, response) -> new IllegalStateException("custom");
 		}
 
 	}

@@ -62,10 +62,16 @@ public class FeignClientConfig {
 
 	/**
 	 * 创建识别令牌过期、驱逐缓存并分类远端错误的 Feign 解码器。
+	 *
+	 * <p>条件只查当前客户端子上下文：使用方在同一 {@code @FeignClient(configuration = ...)}
+	 * 里声明自己的 {@code ErrorDecoder} 时本 Bean 让位，避免按类型查找出现两个候选。
+	 * 与 {@code feignAuthRetryer} 相同，自定义配置类需要排在 {@code FeignClientConfig} 之前。
+	 *
 	 * <p>例：{@code Feign.builder().errorDecoder(config.feignAuthErrorDecoder())}。
 	 * @return 鉴权错误解码器
 	 */
 	@Bean
+	@ConditionalOnMissingBean(value = ErrorDecoder.class, search = SearchStrategy.CURRENT)
 	public ErrorDecoder feignAuthErrorDecoder() {
 		warnIfRetryerReplaced();
 		return new FeignAuthErrorDecoder(this.serviceMatcher, this.tokenFetcherProvider.getIfAvailable());

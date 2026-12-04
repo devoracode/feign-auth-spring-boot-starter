@@ -55,7 +55,9 @@ public class FeignAuthProperties implements InitializingBean {
     public void afterPropertiesSet() {
         validateHttp(this.getHttp());
         validateCacheProvider(this.getCache());
-        validateRedis(this.getCache().getRedis());
+        if (isRedisProvider(this.getCache())) {
+            validateRedis(this.getCache().getRedis());
+        }
         warnIfLockLeaseShorterThanTokenRequest(this.getHttp(), this.getCache());
         if (this.services != null) {
             this.services.forEach(FeignAuthProperties::validateService);
@@ -71,7 +73,12 @@ public class FeignAuthProperties implements InitializingBean {
         requirePositive("feign-auth.http.default-max-per-route", http.getDefaultMaxPerRoute());
     }
 
-    /** 校验 Redis 键前缀与锁参数；允许只尝试一次，但锁租期必须为正。 */
+    /**
+     * 校验 Redis 键前缀与锁参数；允许只尝试一次，但锁租期必须为正。
+     *
+     * <p>只在 {@code cache.provider=redis} 时调用：local 模式下 Redis 配置不会被任何 Bean 读取，
+     * 写错也不该拦住启动，否则使用方得为一段未启用的配置维持正确值。
+     */
     private static void validateRedis(Redis redis) {
         if (redis.getKeyPrefix() == null) {
             throw invalid("feign-auth.cache.redis.key-prefix", null, "must not be null");
@@ -96,7 +103,7 @@ public class FeignAuthProperties implements InitializingBean {
      * 拦启动会让升级直接失败。本地锁没有租期（{@code ReentrantLock} 持有到回调结束），故不检查。
      */
     private static void warnIfLockLeaseShorterThanTokenRequest(Http http, Cache cache) {
-        if (!"redis".equalsIgnoreCase(cache.getProvider())) {
+        if (!isRedisProvider(cache)) {
             return;
         }
         long connectionRequestMillis = HttpTimeouts.toMillis("feign-auth.http.connection-request-timeout",
@@ -112,6 +119,11 @@ public class FeignAuthProperties implements InitializingBean {
                 + " another instance may fetch a duplicate token", leaseSeconds, leaseSeconds * 1000L,
                 worstCaseMillis, connectionRequestMillis, connectMillis, socketMillis);
         }
+    }
+
+    /** {@code cache.provider} 是否为 redis；与 Bean 装配条件一致，忽略大小写。 */
+    private static boolean isRedisProvider(Cache cache) {
+        return "redis".equalsIgnoreCase(cache.getProvider());
     }
 
     /**

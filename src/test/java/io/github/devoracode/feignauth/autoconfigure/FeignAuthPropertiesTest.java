@@ -227,6 +227,7 @@ class FeignAuthPropertiesTest {
 	@Test
 	void redisKeyPrefixMustNotBeNull() {
 		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getCache().setProvider("redis");
 		properties.getCache().getRedis().setKeyPrefix(null);
 		assertThatThrownBy(properties::afterPropertiesSet).hasMessageContaining("feign-auth.cache.redis.key-prefix");
 	}
@@ -234,6 +235,7 @@ class FeignAuthPropertiesTest {
 	@Test
 	void redisLockSettingsAreValidatedAtStartup() {
 		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getCache().setProvider("redis");
 		FeignAuthProperties.Redis redis = properties.getCache().getRedis();
 		redis.setLockMaxRetries(-1);
 		assertThatThrownBy(properties::afterPropertiesSet).isInstanceOf(FeignAuthConfigurationException.class)
@@ -251,6 +253,7 @@ class FeignAuthPropertiesTest {
 	@Test
 	void redisLockWaitTimeoutMustBePositive() {
 		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getCache().setProvider("redis");
 		properties.getCache().getRedis().setLockWaitTimeout(null);
 		assertThatThrownBy(properties::afterPropertiesSet).isInstanceOf(FeignAuthConfigurationException.class)
 				.hasMessageContaining("feign-auth.cache.redis.lock-wait-timeout");
@@ -260,6 +263,20 @@ class FeignAuthPropertiesTest {
 				.hasMessageContaining("feign-auth.cache.redis.lock-wait-timeout");
 
 		properties.getCache().getRedis().setLockWaitTimeout(Duration.ofMillis(1L));
+		properties.afterPropertiesSet();
+	}
+
+	@Test
+	void invalidRedisSettingsAreIgnoredWhenProviderIsLocal() {
+		// local 模式下 Redis 配置不会被任何 Bean 读取，写错也不该拦住启动
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getCache().setProvider("local");
+		FeignAuthProperties.Redis redis = properties.getCache().getRedis();
+		redis.setKeyPrefix(null);
+		redis.setLockMaxRetries(-1);
+		redis.setLockTtlSeconds(0L);
+		redis.setLockWaitTimeout(null);
+
 		properties.afterPropertiesSet();
 	}
 

@@ -230,7 +230,7 @@ mvn dependency:tree -Dincludes=io.github.devoracode
 | `oAuth2TokenRequestClient` | `OAuth2TokenRequestClient` | 真正发取号请求的 HTTP 客户端 |
 | `tokenFetcher` | `TokenFetcher` | 取号、缓存、驱逐 |
 
-> `FeignClientConfig` 本身是逐个 `@FeignClient` 子上下文里的配置类，**不在主容器中**。它注册的 `RequestInterceptor` / `ErrorDecoder` / `Retryer` 只作用于挂了它的客户端。
+> `FeignClientConfig` 本身是逐个 `@FeignClient` 子上下文里的配置类，**不在主容器中**。它注册的 `RequestInterceptor` / `ErrorDecoder` / `Retryer` 只作用于挂了它的客户端。`ErrorDecoder` 与 `Retryer` 都带 `@ConditionalOnMissingBean(CURRENT)`：在同一 `@FeignClient(configuration = ...)` 里声明同类型 Bean 即可接管，自定义配置类要排在 `FeignClientConfig` **之前**。
 
 ---
 
@@ -588,10 +588,10 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `feign-auth.http.max-total` | > 0 |
 | `feign-auth.http.default-max-per-route` | > 0 |
 | `feign-auth.cache.provider` | `local` / `redis`（忽略大小写） |
-| `feign-auth.cache.redis.lock-wait-timeout` | 非 null 且 ≥ 1ms |
-| `feign-auth.cache.redis.key-prefix` | 非 null |
-| `feign-auth.cache.redis.lock-max-retries` | ≥ 0 |
-| `feign-auth.cache.redis.lock-ttl-seconds` | > 0 |
+| `feign-auth.cache.redis.lock-wait-timeout` | 非 null 且 ≥ 1ms；仅 `provider=redis` 时校验 |
+| `feign-auth.cache.redis.key-prefix` | 非 null；仅 `provider=redis` 时校验 |
+| `feign-auth.cache.redis.lock-max-retries` | ≥ 0；仅 `provider=redis` 时校验 |
+| `feign-auth.cache.redis.lock-ttl-seconds` | > 0；仅 `provider=redis` 时校验 |
 | `feign-auth.services.<name>.auth.expire-ahead-seconds` | ≥ 0 |
 | `feign-auth.services.<name>.auth.token-expires-in-seconds` | 若设置则 > 0 |
 | `feign-auth.services.<name>.auth.expired-token-statuses` | 不含 null；未配 `response-status-field` 时每项必须在 100–599 |
@@ -599,6 +599,8 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `feign-auth.services.<name>.base-url` | 非空；带 scheme 与 host 的 http(s) 绝对地址 |
 
 > `client-authentication` **不能为空**：写成 `client-authentication:`（无值）会绑定成 null，启动期按非法值拒绝。
+
+> `cache.redis.*` 四项只在 `provider=redis` 时校验。`local` 模式下这些配置不会被任何 Bean 读取，写错也不拦启动。
 
 > `base-url` 是匹配的前提——匹配比较的是 authority（`scheme://host:port`），请求侧必然是带 scheme 与 host 的 http(s) 绝对地址，所以缺了它（或漏写 scheme、用了非 http(s)）这个服务项**永远匹配不到任何请求**。这类配置在启动期就按非法值拒绝，与 `cache.provider` 同一口径：否则使用方只会看到「no service config matched」这条与根因无关的消息。
 
