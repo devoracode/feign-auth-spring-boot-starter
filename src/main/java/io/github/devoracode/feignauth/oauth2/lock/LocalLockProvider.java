@@ -89,10 +89,15 @@ public class LocalLockProvider implements LockProvider {
         finally {
             // 必须先解锁再减计数：反过来的话条目可能在仍持锁时被移除，
             // 后来的线程会拿到一把新锁，同一 key 上出现两个执行者。
-            if (locked) {
-                ref.lock.unlock();
+            // unlock 放在内层 try，保证它抛异常时引用计数仍会释放，条目不会永久泄漏
+            try {
+                if (locked) {
+                    ref.lock.unlock();
+                }
             }
-            release(lockKey);
+            finally {
+                release(lockKey);
+            }
         }
     }
 
