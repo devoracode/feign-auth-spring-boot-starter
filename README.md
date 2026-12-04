@@ -148,7 +148,7 @@ Feign 业务请求
 |---|---|---|
 | Java | 8+ | starter 以 `source/target 1.8` 编译 |
 | Spring Boot | 2.2.x ~ 2.7.x | 依赖管理基线 2.2.5；自动配置同时注册 `spring.factories`（≤2.6）与 `AutoConfiguration.imports`（2.7+） |
-| OpenFeign | 使用方自行引入 | 建议通过对应的 Spring Cloud BOM 引入 `spring-cloud-starter-openfeign`。starter 对 `feign-core` 是 `optional`，**不传递** |
+| OpenFeign | starter 传递引入 | 建议通过对应的 Spring Cloud BOM 引入 `spring-cloud-starter-openfeign` 以统一版本；`feign-core` 由 starter 传递引入，使用 BOM 时版本以 BOM 为准 |
 | Apache HttpClient 4.x | starter 传递引入 | 仅用于 OAuth2 取号，不需要你声明 |
 | SLF4J | starter 传递引入 API | 日志由应用配置的 SLF4J 实现输出，starter 不额外引入日志实现 |
 | Spring Data Redis | 仅 `provider: redis` 时需要 | 对 `spring-boot-starter-data-redis` 是 `optional`，**不传递** |
@@ -2080,7 +2080,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | `Duration` | 时长写法：`5s`、`500ms`、`1m` | [5.8](#58-http) |
 | 占位符 `${...}` | YAML/注解里引用别处的值，如 `${ORDER_SECRET}` 引用环境变量 | [4.1](#41-最小配置) |
 | BOM | 一份「版本清单」依赖，import 之后其它依赖不用逐个写版本号 | [3.2](#32-gradle) |
-| optional 依赖 | 不向下传递的依赖：Redis 与 feign-core 都是 optional，需要你自己声明 | [2](#2-环境要求) |
+| optional 依赖 | 不向下传递的依赖：Redis 是 optional，需要你自己声明；`feign-core` 由 starter 传递引入 | [2](#2-环境要求) |
 | 启动期 / 请求期 | 启动期失败 = 应用起不来；请求期失败 = 能启动，用到才报错。两者的排查方式不同 | [5.9](#59-校验时机矩阵) |
 | 明文 / HTTPS | `http://` 下密钥与令牌在网络上是可读的；starter 不检查协议、也不告警 | [6.6](#66-凭据与传输安全)、[14](#14-生产就绪检查清单) |
 | nonce / HMAC 签名 | 某些对端要求每次请求带一次性随机数与签名，只能自己实现 `HeaderCustomizer` | [8.3](#83-动态-headerheadercustomizer-接口) |
