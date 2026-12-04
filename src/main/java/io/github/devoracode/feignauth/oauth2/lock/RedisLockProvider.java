@@ -75,40 +75,58 @@ public class RedisLockProvider implements LockProvider {
         long retryIntervalMillis = INITIAL_RETRY_INTERVAL_MS;
 
         try {
-            while (true) {
-                // 上一轮退避可能恰好把预算耗完，此时不能再发一次可能同样缓慢的 Redis 命令
-                if (retryCount > 0 && remainingMillis(deadline) <= 0L) {
-                    throw acquisitionTimeout(key);
-                }
-                boolean acquired = tryLock(lockKey, requestId);
-                if (acquired) {
-                    // SETNX 本身可能阻塞到超过等待预算；锁已经产生，必须在 finally 中释放，
-                    // 但不能把一枚迟到的锁用于执行回调。
-                    locked = true;
-                    if (remainingMillis(deadline) <= 0L) {
+            // 取锁循环单独收敛：这一段的 Redis 故障意味着锁根本没拿到，
+            // 不能读成「锁内执行失败」把排查方向带偏
+            try {
+                while (true) {
+                    // 上一轮退避可能恰好把预算耗完，此时不能再发一次可能同样缓慢的 Redis 命令
+                    if (retryCount > 0 && remainingMillis(deadline) <= 0L) {
                         throw acquisitionTimeout(key);
                     }
-                    break;
+                    boolean acquired = tryLock(lockKey, requestId);
+                    if (acquired) {
+                        // SETNX 本身可能阻塞到超过等待预算；锁已经产生，必须在 finally 中释放，
+                        // 但不能把一枚迟到的锁用于执行回调。
+                        locked = true;
+                        if (remainingMillis(deadline) <= 0L) {
+                            throw acquisitionTimeout(key);
+                        }
+                        break;
+                    }
+                    long remainingMillis = remainingMillis(deadline);
+                    if (retryCount++ >= maxRetries || remainingMillis <= 0L) {
+                        throw acquisitionTimeout(key);
+                    }
+                    Thread.sleep(Math.min(retryIntervalMillis, remainingMillis));
+                    retryIntervalMillis = nextRetryInterval(retryIntervalMillis);
                 }
-                long remainingMillis = remainingMillis(deadline);
-                if (retryCount++ >= maxRetries || remainingMillis <= 0L) {
-                    throw acquisitionTimeout(key);
-                }
-                Thread.sleep(Math.min(retryIntervalMillis, remainingMillis));
-                retryIntervalMillis = nextRetryInterval(retryIntervalMillis);
+            }
+            catch (FeignAuthTokenException ex) {
+                throw ex;
+            }
+            catch (RuntimeException ex) {
+                throw new FeignAuthTokenException("Failed to acquire lock for key: " + key, ex);
             }
             long startedAt = this.nanoClock.getAsLong();
-            T result = callable.call();
-            warnIfLeaseExpired(key, startedAt);
-            return result;
-        } catch (InterruptedException e) {
+            try {
+                return callable.call();
+            }
+            catch (FeignAuthConfigurationException | FeignAuthTokenException ex) {
+                throw ex;
+            }
+            catch (Exception ex) {
+                throw new FeignAuthTokenException("Error executing with lock for key: " + key, ex);
+            }
+            finally {
+                // 回调抛异常时同样要判定：锁可能在回调中途已到期，那正是最需要提示的场景
+                warnIfLeaseExpired(key, startedAt);
+            }
+        }
+        catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new FeignAuthTokenException("Lock acquisition interrupted for key: " + key, e);
-        } catch (FeignAuthConfigurationException | FeignAuthTokenException ex) {
-            throw ex;
-        } catch (Exception e) {
-            throw new FeignAuthTokenException("Error executing with lock for key: " + key, e);
-        } finally {
+        }
+        finally {
             if (locked) {
                 try {
                     unlock(lockKey, requestId);

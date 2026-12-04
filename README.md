@@ -1149,9 +1149,10 @@ feign-auth:
 - 锁租期 `lock-ttl-seconds`：默认 30 秒，从成功获取锁开始计时，不是令牌的缓存 TTL
 - 重试间隔从 50 毫秒指数退避到 400 毫秒**基准**，并叠加 ±25% 抖动（实际 300~500 毫秒），避免大量实例同时重试。抖动叠在基准封顶**之后**：先叠抖动再截断的话，基准一封顶间隔就退化成固定的 400 毫秒，多实例反而会在同一时刻重试
 - 等待总时长受 `lock-wait-timeout` 限制（默认 10 秒），与 `lock-max-retries` 谁先到达就按谁停止；仍未获取到锁则抛 `Failed to acquire lock for key: <key>`。同步 Redis 命令不能在执行中被业务线程取消；如果 `SET NX` 在截止时间后才返回，本次获取按超时处理，迟到成功取得的锁会先按 UUID 原子释放，业务回调不会执行
+- 取锁阶段的 Redis 故障同样收敛为 `Failed to acquire lock for key: <key>`（`cause` 保留原始异常）：锁根本没拿到，不能报成「锁内执行失败」把排查方向带偏
 - 解锁采用 Lua 脚本原子操作（比对持有者标识后再 `DEL`），避免并发竞态、不会误删他人的锁
 - 仅在成功获取锁后执行解锁；解锁失败只记 WARN，锁会随 TTL 过期
-- 取号回调耗时超过锁租期时记录 WARN：此时锁可能已被其他实例获得，存在重复取号风险；请保证 token endpoint 总耗时小于 `lock-ttl-seconds`
+- 取号回调耗时超过锁租期时记录 WARN：此时锁可能已被其他实例获得，存在重复取号风险；请保证 token endpoint 总耗时小于 `lock-ttl-seconds`。回调抛异常时同样会记（WARN 在 finally 中判定）
 - **启动期**也会检查租期与超时的关系：取号的最坏耗时是三个 HTTP 超时之和（等连接池 + 建连 + 读响应，三段可以依次耗尽），租期短于它时打一条 WARN，点名 `lock-ttl-seconds` 与三个超时的实际值。只告警不拦启动——这属于「极端情况下可能重复取号」，配置本身仍能工作
 
 ### 9.4 取号的「双重检查」
@@ -1873,7 +1874,7 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `Unsupported OAuth2 token request Content-Type: '...'` | 不是 JSON 族或表单 | 只支持这两类 |
 | `Unsupported OAuth2 token method: ...` | `method` 不是 get/post | 修正 |
 | `FeignAuth: client id of service '...' cannot be used with client-authentication=basic` | client id 含冒号 | 改 id 或改 `parameters` |
-| `Failed to acquire lock for key: ...` | 锁等待超过 `lock-wait-timeout`（本地锁固定 10 秒）或达到 `lock-max-retries` | 检查是否有长事务占锁/Redis 故障，必要时调大 Redis 锁等待上限 |
+| `Failed to acquire lock for key: ...` | 锁等待超过 `lock-wait-timeout`（本地锁固定 10 秒）、达到 `lock-max-retries`，或取锁阶段的 Redis 故障（看 cause） | 检查是否有长事务占锁/Redis 故障，必要时调大 Redis 锁等待上限 |
 | `FeignAuth: token eviction failed for service='...'` | Redis 驱逐异常 | 看 cause |
 | `Service config not found: <name>` | 内部服务名与配置对不上 | 检查服务名拼写 |
 | `FeignAuth: invalid configuration feign-auth.services.<name>.base-url=<值>, must not be blank` | 该服务没配 `base-url`，永远匹配不到任何请求 | 补 `base-url` |

@@ -1,8 +1,10 @@
 package io.github.devoracode.feignauth.oauth2.lock;
 
+import ch.qos.logback.classic.Level;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
+import io.github.devoracode.feignauth.feign.LogCaptures;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -147,6 +149,52 @@ class RedisLockProviderTest {
 		assertThat(callbackRan).isFalse();
 		verify(this.valueOperations, times(1)).setIfAbsent(eq("feign-auth:lock:svc:client"),
 				anyString(), eq(30L), eq(TimeUnit.SECONDS));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void lockAcquisitionFailureIsReportedAsAcquisitionNotExecution() {
+		when(this.redisTemplate.opsForValue()).thenReturn(this.valueOperations);
+		when(this.valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class)))
+				.thenThrow(new IllegalStateException("redis down"));
+
+		// 锁根本没拿到：消息必须是「取锁失败」，不能读成「回调执行失败」
+		assertThatThrownBy(() -> this.provider.execute("svc:client", () -> "token"))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessage("Failed to acquire lock for key: svc:client")
+				.hasCauseInstanceOf(IllegalStateException.class);
+		// 没拿到锁就不该尝试解锁
+		verify(this.redisTemplate, org.mockito.Mockito.never()).execute(any(RedisScript.class),
+				any(List.class), any());
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void leaseExpiryIsWarnedEvenWhenTheCallableThrows() {
+		FeignAuthProperties.Cache cache = new FeignAuthProperties.Cache();
+		cache.getRedis().setLockTtlSeconds(1L);
+		AtomicLong clock = new AtomicLong();
+		RedisLockProvider clockedProvider = new RedisLockProvider(this.redisTemplate, cache.getRedis(),
+				clock::get);
+		when(this.redisTemplate.opsForValue()).thenReturn(this.valueOperations);
+		when(this.valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class)))
+				.thenReturn(true);
+
+		LogCaptures logs = LogCaptures.attach(RedisLockProvider.class);
+		try {
+			// 回调执行期间时钟前进 2s（超过 1s 租期）后抛业务异常：
+			// 锁已可能在回调中途到期，这条 WARN 不能只在成功路径记
+			assertThatThrownBy(() -> clockedProvider.execute("svc:client", () -> {
+				clock.addAndGet(TimeUnit.SECONDS.toNanos(2L));
+				throw new IllegalArgumentException("business failure");
+			})).isInstanceOf(FeignAuthTokenException.class)
+					.hasCauseInstanceOf(IllegalArgumentException.class);
+
+			assertThat(logs.contains(Level.WARN, "exceeded lock TTL")).isTrue();
+		}
+		finally {
+			logs.detach();
+		}
 	}
 
 	@Test
