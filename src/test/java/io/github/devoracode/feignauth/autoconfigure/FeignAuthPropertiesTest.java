@@ -437,10 +437,47 @@ class FeignAuthPropertiesTest {
 
 	@Test
 	void localCacheProviderDoesNotWarnAboutTheLockLease() {
-		// 本地锁没有租期（ReentrantLock 持有到回调结束），不检查这一项
+		// 本地锁没有租期（ReentrantLock 持有到回调结束），不检查租期这一项；
+		// 最坏耗时超出本地锁等待预算是另一条独立的 WARN，不属于租期检查
 		FeignAuthProperties properties = new FeignAuthProperties();
 		properties.getCache().setProvider("local");
 		properties.getHttp().setSocketTimeout(Duration.ofSeconds(60));
+
+		LogCaptures logs = LogCaptures.attach(FeignAuthProperties.class);
+		try {
+			properties.afterPropertiesSet();
+
+			assertThat(logs.contains(Level.WARN, "lock-ttl-seconds")).isFalse();
+		}
+		finally {
+			logs.detach();
+		}
+	}
+
+	@Test
+	void localLockWaitShorterThanTheWorstCaseTokenRequestIsWarned() {
+		// 本地锁等待固定 10s：默认 5 + 5 + 10 = 20s 的最坏取号耗时超出预算，
+		// 慢取号期间同键的并发调用会等锁超时而失败
+		FeignAuthProperties properties = new FeignAuthProperties();
+
+		LogCaptures logs = LogCaptures.attach(FeignAuthProperties.class);
+		try {
+			properties.afterPropertiesSet();
+
+			assertThat(logs.contains(Level.WARN, "local lock wait")).isTrue();
+			assertThat(logs.contains(Level.WARN, "feign-auth.http")).isTrue();
+		}
+		finally {
+			logs.detach();
+		}
+	}
+
+	@Test
+	void httpTimeoutsWithinTheLocalLockWaitBudgetDoNotWarn() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getHttp().setConnectTimeout(Duration.ofSeconds(2));
+		properties.getHttp().setConnectionRequestTimeout(Duration.ofSeconds(2));
+		properties.getHttp().setSocketTimeout(Duration.ofSeconds(3));
 
 		LogCaptures logs = LogCaptures.attach(FeignAuthProperties.class);
 		try {
@@ -451,6 +488,40 @@ class FeignAuthPropertiesTest {
 		finally {
 			logs.detach();
 		}
+	}
+
+	@Test
+	void blankPathPrefixEntriesAreRejectedAtStartup() {
+		// 空白前缀 normalize 后落进 "/" 兜底分支：一条笔误的空串会让该凭证悄悄匹配所有路径
+		assertThatThrownBy(propertiesWithAuth(auth -> auth.getPathPrefixes().add(" "))::afterPropertiesSet)
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.services.order.auth.path-prefixes")
+				.hasMessageContaining("must not contain blank entries");
+
+		assertThatThrownBy(propertiesWithAuth(auth -> auth.getPathPrefixes().add(""))::afterPropertiesSet)
+				.hasMessageContaining("feign-auth.services.order.auth.path-prefixes");
+
+		assertThatThrownBy(propertiesWithAuth(auth -> auth.getPathPrefixes().add(null))::afterPropertiesSet)
+				.hasMessageContaining("feign-auth.services.order.auth.path-prefixes");
+	}
+
+	@Test
+	void blankClientPathPrefixEntryNamesTheClientIndex() {
+		assertThatThrownBy(propertiesWithAuth(auth -> {
+			FeignAuthProperties.Client client = new FeignAuthProperties.Client();
+			client.setId("c1");
+			client.setSecret("s1");
+			client.getPathPrefixes().add("/api/orders");
+			client.getPathPrefixes().add(" ");
+			auth.getClients().add(client);
+		})::afterPropertiesSet)
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.services.order.auth.clients[0].path-prefixes");
+	}
+
+	@Test
+	void rootPathPrefixIsStillTheDocumentedCatchAll() {
+		propertiesWithAuth(auth -> auth.getPathPrefixes().add("/")).afterPropertiesSet();
 	}
 
 }

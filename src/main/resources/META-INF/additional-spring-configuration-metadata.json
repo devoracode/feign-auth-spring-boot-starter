@@ -141,12 +141,12 @@
     {
       "name": "feign-auth.services.*.auth.clients[].path-prefixes",
       "type": "java.util.List<java.lang.String>",
-      "description": "Request path prefixes relative to the configured base path for this OAuth2 client. Omit to define the default client for the service."
+      "description": "Request path prefixes relative to the configured base path for this OAuth2 client. Omit to define the default client for the service. Entries must not be null or blank (rejected at startup); use '/' to match all paths."
     },
     {
       "name": "feign-auth.services.*.auth.path-prefixes",
       "type": "java.util.List<java.lang.String>",
-      "description": "Request path prefixes routed to this API key service. Omit to define the fallback API key service for the same base URL."
+      "description": "Request path prefixes routed to this API key service. Omit to define the fallback API key service for the same base URL. Entries must not be null or blank (rejected at startup); use '/' to match all paths."
     },
     {
       "name": "feign-auth.services.*.auth.request-headers",

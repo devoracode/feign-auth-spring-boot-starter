@@ -59,6 +59,7 @@ public class FeignAuthProperties implements InitializingBean {
             validateRedis(this.getCache().getRedis());
         }
         warnIfLockLeaseShorterThanTokenRequest(this.getHttp(), this.getCache());
+        warnIfLocalLockWaitShorterThanTokenRequest(this.getHttp(), this.getCache());
         if (this.services != null) {
             this.services.forEach(FeignAuthProperties::validateService);
         }
@@ -127,6 +128,27 @@ public class FeignAuthProperties implements InitializingBean {
     }
 
     /**
+     * 本地锁的等待上限固定 10 秒（{@code LocalLockProvider}），不可配置。取号的最坏耗时
+     * （三个 HTTP 超时之和）超过它时，慢取号期间同键的并发调用会等锁超时而失败——
+     * 防击穿逻辑把「等缓存」变成了「等失败」。与租期检查同一口径：只记 WARN 不拦启动。
+     */
+    private static void warnIfLocalLockWaitShorterThanTokenRequest(Http http, Cache cache) {
+        if (isRedisProvider(cache)) {
+            return;
+        }
+        long worstCaseMillis = HttpTimeouts.toMillis("feign-auth.http.connection-request-timeout",
+                http.getConnectionRequestTimeout())
+                + HttpTimeouts.toMillis("feign-auth.http.connect-timeout", http.getConnectTimeout())
+                + HttpTimeouts.toMillis("feign-auth.http.socket-timeout", http.getSocketTimeout());
+        if (worstCaseMillis > 10_000L && log.isWarnEnabled()) {
+            log.warn("FeignAuth: worst-case token request time ({}ms) exceeds the fixed local lock wait"
+                + " (10000ms); concurrent callers on the same cache key will fail while a slow token"
+                + " fetch is in progress; reduce feign-auth.http.* timeouts if the IdP is normally slow",
+                worstCaseMillis);
+        }
+    }
+
+    /**
      * {@code cache.provider} 只有 local/redis 两个取值：拼错时两组 Bean 的条件都不成立，
      * 使用方只会看到「没有 RedisConnectionFactory」这条与根因无关的消息，故在此按实际值拦住。
      * 比较用 {@code equalsIgnoreCase}——{@code @ConditionalOnProperty} 的 havingValue 就是这么匹配的，
@@ -140,7 +162,7 @@ public class FeignAuthProperties implements InitializingBean {
     }
 
     /**
-     * 校验单个服务的令牌时效、过期状态与客户端认证方式；缺失或非法的认证类型仍由请求期匹配拦截。
+     * 校验单个服务的令牌时效、过期状态、客户端认证方式与路径前缀；缺失或非法的认证类型仍由请求期匹配拦截。
      */
     private static void validateService(String name, Service service) {
         if (service == null) {
@@ -162,6 +184,32 @@ public class FeignAuthProperties implements InitializingBean {
         }
         validateExpiredTokenStatuses(keyPrefix, auth);
         validateClientAuthentication(keyPrefix, auth);
+        validatePathPrefixes(keyPrefix + "path-prefixes", auth.getPathPrefixes());
+        List<Client> clients = auth.getClients();
+        if (clients != null) {
+            for (int i = 0; i < clients.size(); i++) {
+                Client client = clients.get(i);
+                if (client != null) {
+                    validatePathPrefixes(keyPrefix + "clients[" + i + "].path-prefixes", client.getPathPrefixes());
+                }
+            }
+        }
+    }
+
+    /**
+     * 空白前缀 normalize 后落进 {@code "/"} 兜底分支：一条笔误的空串会让该凭证悄悄匹配所有路径，
+     * 等于扩大了凭证的使用范围，故在启动期点名拦住。null 元素同样落进兜底分支，一并拒绝；
+     * 显式的 {@code "/"} 仍是文档声明的兜底写法。
+     */
+    private static void validatePathPrefixes(String key, List<String> prefixes) {
+        if (prefixes == null) {
+            return;
+        }
+        for (String prefix : prefixes) {
+            if (prefix == null || StringUtils.isBlank(prefix)) {
+                throw invalid(key, prefix, "must not contain blank entries; use '/' to match all paths");
+            }
+        }
     }
 
     /**

@@ -573,7 +573,7 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 
 - 三个超时都必须**严格大于 0**，且不能小于 1 毫秒（`0` / 负数 / 不足 1ms 都非法）。Apache HttpClient 把 `0` 解释为「无限等待」，starter 不做静默钳制，而是在启动期抛 `FeignAuthConfigurationException` 并点名具体配置键。
 - `max-total` 与 `default-max-per-route` 必须 > 0，否则启动期失败。
-- 内置客户端已关闭**自动重试**与 **3xx 重定向跟随**：连接中断/超时直接失败；IdP 返回 3xx 按非 2xx 抛异常，凭证不会随重定向发送到 `Location`。
+- 内置客户端已关闭**自动重试**、**3xx 重定向跟随**与 **Cookie 管理**：连接中断/超时直接失败；IdP 返回 3xx 按非 2xx 抛异常，凭证不会随重定向发送到 `Location`；IdP 下发的 `Set-Cookie` 不会被保存或回传——默认 CookieStore 是进程级共享的，否则一个 IdP 的会话 Cookie 会被重放进其他客户端的取号请求。
 - 该客户端是容器 Bean，上下文关闭时自动 `close()` 释放连接池。
 
 ### 5.9 校验时机矩阵
@@ -596,6 +596,8 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `feign-auth.services.<name>.auth.token-expires-in-seconds` | 若设置则 > 0 |
 | `feign-auth.services.<name>.auth.expired-token-statuses` | 不含 null；未配 `response-status-field` 时每项必须在 100–599 |
 | `feign-auth.services.<name>.auth.client-authentication` | `auto` / `basic` / `parameters`（忽略大小写） |
+| `feign-auth.services.<name>.auth.path-prefixes` | 不含 null / 空白条目；要匹配所有路径请显式写 `/` |
+| `feign-auth.services.<name>.auth.clients[i].path-prefixes` | 不含 null / 空白条目；要匹配所有路径请显式写 `/` |
 | `feign-auth.services.<name>.base-url` | 非空；带 scheme 与 host 的 http(s) 绝对地址 |
 
 > `client-authentication` **不能为空**：写成 `client-authentication:`（无值）会绑定成 null，启动期按非法值拒绝。
@@ -877,6 +879,8 @@ feign-auth:
 
 **例外：**`auth.path-prefixes` 与 `clients[].path-prefixes` 里的前缀本身只做 `normalizePath`（补 `/`、去查询串），**不折叠 `//`**——把前缀写成 `/api//measure` 匹配不上已折叠的请求路径。
 
+前缀列表里的 **null / 空白条目在启动期被拒绝**（点名到 `clients[i]` 下标）：它们归一化后与 `/` 同义，一条笔误的空串会让该凭证悄悄匹配所有路径。要匹配所有路径请显式写 `/`。
+
 匹配不对路径做 URL 解码。为避免不同 HTTP 客户端或网关对路径结构的解释不一致，非根目录的服务不匹配含点段、反斜杠或分号的请求路径；对应的百分号编码也不参与这类服务的匹配，包括编码的 `/`。
 
 ### 7.5 未匹配与非法配置
@@ -1135,6 +1139,7 @@ feign-auth:
 - 锁对象按引用计数回收：持锁与排队中的线程都计入引用，计数归零才移除条目，不会在仍有线程排队时换用新锁；映射表大小只与同时在用的 key 数量有关
 - 等待上限固定 10 秒，不可配置；超时抛 `Failed to acquire lock for key: <key>`，不再无限阻塞业务线程
 - 本地锁**没有租期**，不会因超时被强行剥夺：回调卡死时该 key 的后续调用会等满 10 秒后失败，而不是让两个线程同时取号。持锁超过 10 秒时记一条 WARN（`FeignAuth [local-lock] callable exceeded lock hold limit for key: ...`），用于定位是哪个 key 卡住
+- **启动期**也会检查等待预算与超时的关系：取号的最坏耗时（三个 HTTP 超时之和）超过固定 10 秒的等待上限时打一条 WARN——默认 5 + 5 + 10 = 20s 即会触发。慢取号期间同键的并发调用会等锁超时而失败；IdP 正常就慢的话请调小 `feign-auth.http.*` 超时。只告警不拦启动
 
 **Redis 锁参数**（配置位于 `feign-auth.cache.redis`，仅影响内置 Redis 锁）：
 

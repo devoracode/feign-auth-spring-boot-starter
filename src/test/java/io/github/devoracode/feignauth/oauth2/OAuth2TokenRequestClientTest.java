@@ -40,6 +40,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -91,6 +92,27 @@ class OAuth2TokenRequestClientTest {
 				.hasCauseInstanceOf(SocketTimeoutException.class)
 				.satisfies(ex -> assertThat(ex.getCause().getMessage())
 						.isEqualTo(SocketTimeoutException.class.getName()));
+	}
+
+	@Test
+	void idpCookiesAreNotReplayedOnLaterTokenRequests() {
+		List<String> cookieHeaders = new CopyOnWriteArrayList<>();
+		AtomicInteger requests = new AtomicInteger();
+		this.server.createContext("/token", exchange -> {
+			cookieHeaders.add(exchange.getRequestHeaders().getFirst("Cookie"));
+			if (requests.incrementAndGet() == 1) {
+				exchange.getResponseHeaders().add("Set-Cookie", "IDP_SESSION=abc; Path=/");
+			}
+			respond(exchange, 200, "{\"access_token\":\"t\",\"expires_in\":600}");
+		});
+		OAuth2TokenRequestClient client = createClient(new FeignAuthProperties.Http());
+
+		// 默认 CookieStore 是进程级共享的：IdP 下发的会话 Cookie 会被重放进之后所有取号请求，
+		// 跨客户端串会话，还可能把凭证请求绑到 IdP 的某个固定节点上
+		client.requestToken("svc", service(this.tokenUrl), clientCredentials());
+		client.requestToken("svc", service(this.tokenUrl), clientCredentials());
+
+		assertThat(cookieHeaders).containsExactly(null, null);
 	}
 
 	@Test

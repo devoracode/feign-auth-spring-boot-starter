@@ -306,7 +306,7 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 		this.httpClient.close();
 	}
 
-	/** 创建带池化连接和有限超时的客户端，并禁止自动重试与携带凭证的重定向。 */
+	/** 创建带池化连接和有限超时的客户端，并禁止自动重试、携带凭证的重定向与 Cookie 管理。 */
 	private static CloseableHttpClient createHttpClient(FeignAuthProperties.Http http) {
 		PoolingHttpClientConnectionManager connectionManager = new PoolingHttpClientConnectionManager();
 		connectionManager.setMaxTotal(http.getMaxTotal());
@@ -326,6 +326,8 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 				// 默认会对幂等 GET 静默重试，并跟随 3xx 把 client 凭证重放到 Location 指向的地址
 				.disableAutomaticRetries()
 				.disableRedirectHandling()
+				// 默认 CookieStore 进程级共享：IdP 下发的 Cookie 会被重放进其他客户端的取号请求
+				.disableCookieManagement()
 				.build();
 	}
 
