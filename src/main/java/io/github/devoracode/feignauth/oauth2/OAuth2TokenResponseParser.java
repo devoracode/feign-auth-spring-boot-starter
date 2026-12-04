@@ -68,7 +68,10 @@ public class OAuth2TokenResponseParser {
 			throw new FeignAuthTokenException(statusCode, describeFailure(statusCode, body));
 		}
 		try {
-			JsonNode root = JsonUtils.readTree(body == null ? "" : body);
+			if (StringUtils.isBlank(body)) {
+				throw new FeignAuthTokenException("Token response body is empty");
+			}
+			JsonNode root = JsonUtils.readTree(body);
 			String token = extractAccessToken(root, tokenField);
 			long expiresIn = resolveExpiresInSeconds(root, configuredExpiresInSeconds);
 			long refreshIn = resolveRefreshInSeconds(expireAheadSeconds, expiresIn);

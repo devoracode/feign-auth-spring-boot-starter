@@ -89,7 +89,15 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 	 */
 	public OAuth2AccessToken requestToken(String serviceName, FeignAuthProperties.Service service,
 			FeignAuthProperties.Client client) {
+		if (service == null) {
+			throw new FeignAuthConfigurationException(
+					"FeignAuth: service '" + serviceName + "' has no service config");
+		}
 		FeignAuthProperties.Auth auth = service.getAuth();
+		if (auth == null) {
+			throw new FeignAuthConfigurationException(
+					"FeignAuth: service '" + serviceName + "' has no auth config");
+		}
 		if (StringUtils.isBlank(auth.getTokenUrl())) {
 			throw new FeignAuthConfigurationException(
 					"token-url is required for OAuth2 service baseUrl=" + service.getBaseUrl());

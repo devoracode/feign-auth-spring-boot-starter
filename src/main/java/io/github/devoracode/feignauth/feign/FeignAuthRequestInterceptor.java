@@ -236,7 +236,12 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
     /** 按服务内路径取令牌并注入鉴权头；已分类的配置与取号异常会原样传播。 */
     private String applyOAuth2(RequestTemplate template, ResolvedService resolved, FeignAuthProperties.Auth auth,
                                String requestPath) {
-        Assert.notNull(this.tokenFetcher, "tokenFetcher must not be null for OAuth2 services");
+        if (this.tokenFetcher == null) {
+            throw new FeignAuthConfigurationException(
+                "FeignAuth: service '" + resolved.getServiceName()
+                    + "' is OAuth2 but no TokenFetcher is available; enable feign-auth auto-configuration"
+                    + " or register a TokenFetcher bean");
+        }
         String token;
         try {
             token = this.tokenFetcher.getToken(resolved.getServiceName(), resolved.routePathOr(requestPath));

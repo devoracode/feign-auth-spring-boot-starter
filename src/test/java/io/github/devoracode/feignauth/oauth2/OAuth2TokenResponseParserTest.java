@@ -337,6 +337,23 @@ class OAuth2TokenResponseParserTest {
 	}
 
 	@Test
+	void emptySuccessfulResponseReportsEmptyBodyInsteadOfNullPointer() {
+		// 网关或 IdP 偶发返回 200 空正文：readTree 返回 null，不能落到 firstTokenValue 的 NPE
+		assertThatThrownBy(() -> this.parser.parse(200, "", 60L, null, null))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessage("Token response body is empty")
+				.hasNoCause();
+
+		assertThatThrownBy(() -> this.parser.parse(200, "   ", 60L, null, null))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessage("Token response body is empty");
+
+		assertThatThrownBy(() -> this.parser.parse(200, null, 60L, null, null))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessage("Token response body is empty");
+	}
+
+	@Test
 	void non2xxWithoutBodyStillReportsStatus() {
 		assertThatThrownBy(() -> this.parser.parse(403, null, 60L, null, null))
 				.isInstanceOf(FeignAuthTokenException.class)

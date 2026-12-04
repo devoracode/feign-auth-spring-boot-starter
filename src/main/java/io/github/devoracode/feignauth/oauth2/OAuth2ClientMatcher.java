@@ -26,6 +26,9 @@ public class OAuth2ClientMatcher {
 			String requestPath) {
 		Assert.notNull(service, "service must not be null");
 		FeignAuthProperties.Auth auth = service.getAuth();
+		if (auth == null) {
+			throw new FeignAuthConfigurationException("FeignAuth: service '" + serviceName + "' has no auth config");
+		}
 		if (auth.getClients() == null || auth.getClients().isEmpty()) {
 			throw new FeignAuthConfigurationException("No OAuth2 clients configured for service: " + serviceName);
 		}

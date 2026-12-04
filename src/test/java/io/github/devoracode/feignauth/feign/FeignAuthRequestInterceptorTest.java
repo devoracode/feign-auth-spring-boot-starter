@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import feign.RequestTemplate;
 import feign.Target;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
+import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.header.HeaderCustomizer;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.header.RequestContext;
@@ -14,6 +15,7 @@ import org.springframework.http.HttpHeaders;
 import java.util.Collections;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -58,6 +60,23 @@ class FeignAuthRequestInterceptorTest {
 		interceptor.apply(template);
 
 		assertThat(template.headers().get("x-token")).containsExactly("new-token");
+	}
+
+	@Test
+	void oauth2ServiceWithoutTokenFetcherFailsAsConfigurationError() {
+		// FeignClientConfig 单独使用且上下文没有 TokenFetcher 时，getIfAvailable() 返回 null；
+		// 此时必须是 apply 声明的 FeignAuthConfigurationException，而不是 Spring Assert 的 IllegalArgumentException
+		FeignAuthProperties.Service service = service("oauth2", auth -> {
+			auth.setTokenHeader("x-token");
+			auth.setClients(Collections.singletonList(new FeignAuthProperties.Client()));
+		});
+		FeignAuthRequestInterceptor interceptor = interceptorWith(service, null);
+		RequestTemplate template = template("https://api.example.com", "/api/data");
+
+		assertThatThrownBy(() -> interceptor.apply(template))
+			.isInstanceOf(FeignAuthConfigurationException.class)
+			.hasMessageContaining("no TokenFetcher")
+			.hasMessageContaining("order");
 	}
 
 	@Test

@@ -94,6 +94,26 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	@Test
+	void requestTokenWithoutAuthConfigurationFailsFast() {
+		// auth 为 null 时此前在 auth.getTokenUrl() 处 NPE，调用方拿不到 starter 声明的配置异常
+		FeignAuthProperties.Service service = service(this.tokenUrl);
+		service.setAuth(null);
+
+		assertThatThrownBy(() -> createClient(new FeignAuthProperties.Http()).requestToken("svc", service,
+				clientCredentials()))
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessage("FeignAuth: service 'svc' has no auth config");
+	}
+
+	@Test
+	void requestTokenWithoutServiceConfigurationFailsFast() {
+		assertThatThrownBy(() -> createClient(new FeignAuthProperties.Http()).requestToken("svc", null,
+				clientCredentials()))
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessage("FeignAuth: service 'svc' has no service config");
+	}
+
+	@Test
 	void closingTrackedClientsShutsDownEveryConnectionPool() {
 		this.server.createContext("/token",
 				exchange -> respond(exchange, 200, "{\"access_token\":\"t\",\"expires_in\":600}"));

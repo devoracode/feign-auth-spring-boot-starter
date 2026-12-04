@@ -96,6 +96,17 @@ class OAuth2ClientMatcherTest {
 	}
 
 	@Test
+	void missingAuthConfigurationFailsFastNamingTheService() {
+		// Service.auth 默认为空对象，显式置 null 模拟手工装配的服务配置
+		FeignAuthProperties.Service service = service(client("telemetry", "/api/measure"));
+		service.setAuth(null);
+
+		assertThatThrownBy(() -> matcher.match("measure", service, "/api/measure/1"))
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessage("FeignAuth: service 'measure' has no auth config");
+	}
+
+	@Test
 	void equalLongestPrefixesAcrossClientsAreAmbiguous() {
 		FeignAuthProperties.Service service = service(client("first", "/api/measure"),
 				client("second", "/api/measure"));
