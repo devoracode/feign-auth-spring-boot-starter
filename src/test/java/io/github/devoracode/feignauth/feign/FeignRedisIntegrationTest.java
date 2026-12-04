@@ -175,6 +175,49 @@ class FeignRedisIntegrationTest {
 		}
 	}
 
+	@Test
+	void conditionalRemoveComparesTheStoredTokenOnRealRedis() {
+		int redisPort = Integer.parseInt(System.getProperty(REDIS_PORT_PROPERTY));
+		LettuceConnectionFactory factory = new LettuceConnectionFactory(
+				new RedisStandaloneConfiguration("127.0.0.1", redisPort));
+		factory.afterPropertiesSet();
+		try {
+			StringRedisTemplate redis = new StringRedisTemplate(factory);
+			String prefix = "feign-auth-it:" + UUID.randomUUID() + ":";
+			FeignAuthProperties.Redis config = new FeignAuthProperties.Redis();
+			config.setKeyPrefix(prefix);
+			RedisTokenStore store = new RedisTokenStore(redis, config);
+			String tokenKey = prefix + "token:svc:client";
+			try {
+				// 缓存里已是 new-token：迟到 401 携带的 old-token 不得删掉它
+				redis.opsForValue().set(tokenKey, "{\"accessToken\":\"new-token\",\"ttl\":300,\"expireAt\":4102444800000}",
+						300, TimeUnit.SECONDS);
+				assertThat(store.remove("svc:client", "old-token")).isFalse();
+				assertThat(redis.hasKey(tokenKey)).isTrue();
+
+				// 携带的正是缓存里的令牌：比对命中，删除
+				assertThat(store.remove("svc:client", "new-token")).isTrue();
+				assertThat(redis.hasKey(tokenKey)).isFalse();
+
+				// 早期带 @class 的条目：脚本用 cjson 解码，类型元数据不影响按 accessToken 比对
+				redis.opsForValue().set(tokenKey,
+						"{\"@class\":\"io.github.devoracode.feignauth.oauth2.OAuth2AccessToken\","
+								+ "\"accessToken\":\"legacy-token\",\"ttl\":300,\"expireAt\":4102444800000}",
+						300, TimeUnit.SECONDS);
+				assertThat(store.remove("svc:client", "other-token")).isFalse();
+				assertThat(redis.hasKey(tokenKey)).isTrue();
+				assertThat(store.remove("svc:client", "legacy-token")).isTrue();
+				assertThat(redis.hasKey(tokenKey)).isFalse();
+			}
+			finally {
+				redis.delete(tokenKey);
+			}
+		}
+		finally {
+			factory.destroy();
+		}
+	}
+
 	private static void seedToken(TokenStore store, String cacheKey, String value) {
 		OAuth2AccessToken token = new OAuth2AccessToken();
 		token.setAccessToken(value);

@@ -21,7 +21,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.Date;
+import java.util.Map;
 
 /**
  * 处理 Feign 请求的 HTTP 错误响应，包括在 token 过期状态码下淘汰
@@ -201,9 +203,19 @@ final class FeignAuthStatusHandler {
 	private Exception handleExpiredToken(String methodKey, Response response, ResolvedService resolved,
 			ResolvedRequest request, Integer detectedStatus, BodyPreview bodyPreview) {
 
-		boolean evicted = this.tokenFetcher.invalidateToken(resolved.getServiceName(),
-				resolved.routePathOr(request.getRequestPath()));
-		if (!evicted) {
+		TokenFetcher.EvictionOutcome outcome = this.tokenFetcher.invalidateToken(resolved.getServiceName(),
+				resolved.routePathOr(request.getRequestPath()),
+				usedAccessToken(response.request(), authOf(resolved)));
+		if (outcome == TokenFetcher.EvictionOutcome.REFRESHED_ELSEWHERE) {
+			// 缓存里已是别的线程刷新的新令牌：不驱逐、也不进入重放循环，但这次请求仍值得用新令牌重放一次
+			String message = failureMessage(resolved.getServiceName(), detectedStatus,
+					"OAuth2 token already refreshed elsewhere");
+			if (log.isWarnEnabled()) {
+				log.warn(message);
+			}
+			return retryable(response, message);
+		}
+		if (outcome != TokenFetcher.EvictionOutcome.EVICTED) {
 			// 冷却期内不再清缓存重试：持续 401 说明新令牌同样被拒，重试只会放大请求量
 			String message = failureMessage(resolved.getServiceName(), detectedStatus,
 					"OAuth2 token eviction skipped (cooldown or cache empty), request not retried");
@@ -216,18 +228,46 @@ final class FeignAuthStatusHandler {
 		if (log.isWarnEnabled()) {
 			log.warn(message);
 		}
-		// 重放不额外等待：retryAfter 取当前时刻，Retryer 随即重放。
-		//
-		// 取号是在重放时同步完成的（新令牌就在那次请求里取到），固定等 1 秒只是白等；
-		// 「401→刷新→401」的循环由 30 秒驱逐冷却兜住，不靠这个等待。
-		//
-		// retryAfter 保持非 null：自定义 Retryer 用「e.retryAfter() != null」区分
-		// 「令牌过期重放」与「传输失败」（README §9.8 的速查表里有这个技巧）。
-		// Retryer.Default 遇到已到点的时刻不会睡，负的间隔同样不睡。
-		Date retryAfter = new Date();
-		// 异常本体的状态码是 HTTP 状态码：业务状态码（来自 response-status-field）只出现在消息里，
-		// 否则 e.status() 会返回 10001 这类业务码，与 cause.status() 的 HTTP 码对不上
-		return new RetryableException(response.status(), message, response.request().httpMethod(), retryAfter,
+		return retryable(response, message);
+	}
+
+	/**
+	 * 读取本次请求实际发出的令牌，用于按值驱逐。
+	 *
+	 * <p>取的是<b>最终</b> {@code Response.request()} 的头：经过拦截器与定制器之后的值才真正发往远端。
+	 * 缺少头、前缀不匹配（说明这个头不是 starter 注入的）或值为空白时返回 {@code null}，
+	 * 驱逐退化为无条件删除。
+	 */
+	private static String usedAccessToken(Request request, FeignAuthProperties.Auth auth) {
+		if (request == null || auth == null || request.headers() == null) {
+			return null;
+		}
+		String headerValue = null;
+		for (Map.Entry<String, Collection<String>> header : request.headers().entrySet()) {
+			if (auth.resolveHeaderName().equalsIgnoreCase(header.getKey()) && header.getValue() != null) {
+				headerValue = header.getValue().stream().filter(StringUtils::isNotBlank).findFirst().orElse(null);
+				break;
+			}
+		}
+		if (headerValue == null) {
+			return null;
+		}
+		String prefix = StringUtils.defaultString(auth.getTokenPrefix());
+		if (!headerValue.startsWith(prefix)) {
+			return null;
+		}
+		return StringUtils.trimToNull(headerValue.substring(prefix.length()));
+	}
+
+	/**
+	 * 令牌过期重放：retryAfter 取当前时刻（Retryer 遇到已到点的时刻不会睡），但必须保持非 null。
+	 *
+	 * <p>自定义 Retryer 用「e.retryAfter() != null」区分「令牌过期重放」与「传输失败」（README §9.8）。
+	 * 异常本体的状态码是 HTTP 状态码：业务状态码（来自 response-status-field）只出现在消息里，
+	 * 否则 e.status() 返回业务码、cause.status() 返回 HTTP 码，两者对不上。
+	 */
+	private static RetryableException retryable(Response response, String message) {
+		return new RetryableException(response.status(), message, response.request().httpMethod(), new Date(),
 				response.request());
 	}
 

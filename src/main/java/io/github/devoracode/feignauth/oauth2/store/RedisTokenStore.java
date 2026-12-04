@@ -34,6 +34,17 @@ public class RedisTokenStore implements TokenStore {
             + "if v and redis.sha1hex(v) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
             Long.class);
 
+    // 按 accessToken 比对后删除：迟到的 401 只应删掉它真正用过的那个令牌。
+    // 值仍是固定类型的 JSON（兼容早期带 @class 的条目），比对的是 accessToken 字段的 SHA-1
+    private static final DefaultRedisScript<Long> DELETE_IF_TOKEN_MATCHES = new DefaultRedisScript<>(
+            "local v = redis.call('get', KEYS[1]) "
+            + "if not v then return 0 end "
+            + "local ok, t = pcall(cjson.decode, v) "
+            + "if not ok or type(t) ~= 'table' or type(t.accessToken) ~= 'string' then return 0 end "
+            + "if redis.sha1hex(t.accessToken) == ARGV[1] then return redis.call('del', KEYS[1]) end "
+            + "return 0",
+            Long.class);
+
     private final StringRedisTemplate redisTemplate;
 
     private final String keyPrefix;
@@ -108,6 +119,20 @@ public class RedisTokenStore implements TokenStore {
     public boolean remove(String key) {
         // 与 RedisLockProvider 一致的兜底：模板由使用方注入，Boolean 结果可能为 null，拆箱前挡掉
         return Boolean.TRUE.equals(redisTemplate.delete(keyPrefix + TOKEN_SUFFIX + key));
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>Lua 脚本内比对 accessToken 后删除：缓存里已是别的令牌（被并发刷新）时不动它。
+     */
+    @Override
+    public boolean remove(String key, String expectedAccessToken) {
+        if (expectedAccessToken == null) {
+            return remove(key);
+        }
+        Long deleted = redisTemplate.execute(DELETE_IF_TOKEN_MATCHES,
+                Collections.singletonList(keyPrefix + TOKEN_SUFFIX + key), sha1Hex(expectedAccessToken));
+        return Long.valueOf(1L).equals(deleted);
     }
 
     /** 仅当键里仍是本次读到的值时才删除；重复的清理逻辑集中在此。 */

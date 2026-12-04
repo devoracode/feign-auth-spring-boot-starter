@@ -77,6 +77,24 @@ public class TokenFetcher {
 	}
 
 	/**
+	 * 令牌驱逐的结果，供状态处理器决定是否重放请求。
+	 */
+	public enum EvictionOutcome {
+
+		/** 驱逐了请求实际使用的令牌，缓存已被清空。 */
+		EVICTED,
+
+		/** 缓存里已是别的令牌（别的线程已刷新），没有删除任何东西；状态处理器仍会重放一次。 */
+		REFRESHED_ELSEWHERE,
+
+		/** 未尝试删除：处于驱逐冷却期，或该服务本来就不是 OAuth2。 */
+		SUPPRESSED,
+
+		/** 冷却期外尝试删除，但缓存里已没有对应令牌。 */
+		ABSENT
+	}
+
+	/**
 	 * 使按给定请求路径选定的已缓存 OAuth2 访问令牌失效。
 	 * <p>同一缓存键在 30 秒冷却期内重复调用会被抑制，以防止持续 401
 	 * 场景下反复清缓存、刷新令牌并轰击 IdP。
@@ -88,10 +106,26 @@ public class TokenFetcher {
 	 * @throws FeignAuthTokenException 缓存驱逐失败
 	 */
 	public boolean invalidateToken(String serviceName, String requestPath) {
+		return invalidateToken(serviceName, requestPath, null) == EvictionOutcome.EVICTED;
+	}
+
+	/**
+	 * 使按给定请求路径选定的已缓存 OAuth2 访问令牌失效，并区分「已驱逐」与「别的线程已刷新」。
+	 * <p>传入请求实际使用的令牌时，只有缓存里仍是它才会删除：迟到的 401 不会误删
+	 * 并发刷新写入的新令牌。传入 {@code null} 时退化为无条件删除。
+	 * <p>例：{@code EvictionOutcome outcome = fetcher.invalidateToken("orders", "/orders/42", usedToken)}。
+	 * @param serviceName 逻辑服务名
+	 * @param requestPath 与取令牌时相同的 Client 匹配路径，不含服务 {@code base-url} 的基础目录
+	 * @param usedAccessToken 请求实际使用的令牌；{@code null} 表示无从比较
+	 * @return 驱逐结果
+	 * @throws FeignAuthConfigurationException 服务不存在或客户端路由配置非法
+	 * @throws FeignAuthTokenException 缓存驱逐失败
+	 */
+	public EvictionOutcome invalidateToken(String serviceName, String requestPath, String usedAccessToken) {
 		FeignAuthProperties.Service service = getRequiredService(serviceName);
 		FeignAuthProperties.Auth auth = service.getAuth();
 		if (auth == null || !auth.isOAuth2()) {
-			return false;
+			return EvictionOutcome.SUPPRESSED;
 		}
 
 		FeignAuthProperties.Client client = resolveClient(serviceName, service, requestPath);
@@ -103,19 +137,36 @@ public class TokenFetcher {
 				log.warn("FeignAuth [oauth2] eviction suppressed by cooldown: service='{}', clientId='{}'",
 						serviceName, client.getId());
 			}
-			return false;
+			return EvictionOutcome.SUPPRESSED;
 		}
-		boolean removed = removeCachedToken(serviceName, client, cacheKey);
+		boolean removed = removeCachedToken(serviceName, client, cacheKey, usedAccessToken);
+		if (!removed) {
+			// 没删掉：要么缓存里已换成别的令牌（并发刷新），要么本来就空（已按 TTL 过期）
+			return holdsAnotherToken(serviceName, client, cacheKey, usedAccessToken)
+					? EvictionOutcome.REFRESHED_ELSEWHERE : EvictionOutcome.ABSENT;
+		}
 		// 只在真正驱逐到令牌时才起算冷却：空转的淘汰（缓存已按 TTL 自行过期）或 remove 抛异常
 		// 都不该写入时间戳，否则会把随后确实能驱逐成功的尝试一并锁死 30 秒
-		if (removed) {
-			this.lastEvictionMillis.put(cacheKey, now);
-			if (log.isInfoEnabled()) {
-				log.info("FeignAuth [oauth2] token evicted for service='{}', clientId='{}'",
-						serviceName, client.getId());
-			}
+		this.lastEvictionMillis.put(cacheKey, now);
+		if (log.isInfoEnabled()) {
+			log.info("FeignAuth [oauth2] token evicted for service='{}', clientId='{}'",
+					serviceName, client.getId());
 		}
-		return removed;
+		return EvictionOutcome.EVICTED;
+	}
+
+	/**
+	 * 按值驱逐未命中后回读一次，判断缓存里是否已是另一个非空令牌。
+	 * <p>只有驱逐未命中才会走这里，命中路径不会多读；Redis 场景这一步是额外的 {@code GET} 往返。
+	 */
+	private boolean holdsAnotherToken(String serviceName, FeignAuthProperties.Client client, String cacheKey,
+			String usedAccessToken) {
+		if (usedAccessToken == null) {
+			return false;
+		}
+		OAuth2AccessToken current = getCachedToken(serviceName, client, cacheKey);
+		return current != null && StringUtils.isNotBlank(current.getAccessToken())
+				&& !usedAccessToken.equals(current.getAccessToken());
 	}
 
 	/**
@@ -125,9 +176,11 @@ public class TokenFetcher {
 	 * {@code FeignAuthStatusHandler} 交给业务方：调用方看到的是与鉴权无关的异常类型，
 	 * 无法用 starter 声明的异常做统一降级。cause 一律保留，真实原因仍可读出。
 	 */
-	private boolean removeCachedToken(String serviceName, FeignAuthProperties.Client client, String cacheKey) {
+	private boolean removeCachedToken(String serviceName, FeignAuthProperties.Client client, String cacheKey,
+			String usedAccessToken) {
 		try {
-			return this.tokenStore.remove(cacheKey);
+			return usedAccessToken == null ? this.tokenStore.remove(cacheKey)
+					: this.tokenStore.remove(cacheKey, usedAccessToken);
 		}
 		// starter 自己声明的两类异常原样透传，避免被下面二次包装成「驱逐失败」
 		// （与 RedisLockProvider 对 FeignAuthTokenException 的处理保持一致）

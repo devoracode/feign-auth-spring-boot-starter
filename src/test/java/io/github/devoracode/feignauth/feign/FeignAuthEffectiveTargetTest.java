@@ -153,7 +153,8 @@ class FeignAuthEffectiveTargetTest {
 
         TokenFetcher tokenFetcher = mock(TokenFetcher.class);
         when(tokenFetcher.getToken("catalog", "/gateway/orders")).thenReturn("initial-token", "refreshed-token");
-        when(tokenFetcher.invalidateToken("catalog", "/gateway/orders")).thenReturn(true);
+        when(tokenFetcher.invalidateToken("catalog", "/gateway/orders", "initial-token"))
+            .thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
         ServiceMatcher matcher = new ServiceMatcher(properties);
         List<Request> requests = new ArrayList<>();
         Orders orders = Feign.builder()

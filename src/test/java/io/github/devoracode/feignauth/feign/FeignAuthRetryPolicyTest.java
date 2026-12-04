@@ -43,7 +43,8 @@ class FeignAuthRetryPolicyTest {
 		properties.getServices().put("catalog", service);
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
 		when(tokenFetcher.getToken("catalog", "/orders")).thenReturn("test-token");
-		when(tokenFetcher.invalidateToken("catalog", "/orders")).thenReturn(true);
+		when(tokenFetcher.invalidateToken("catalog", "/orders", "test-token"))
+				.thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
 		ServiceMatcher matcher = new ServiceMatcher(properties);
 		AtomicInteger attempts = new AtomicInteger();
 		Orders orders = Feign.builder()
@@ -58,7 +59,7 @@ class FeignAuthRetryPolicyTest {
 
 		assertThatThrownBy(orders::create).isInstanceOf(RetryableException.class).hasMessageContaining("cache evicted");
 		assertThat(attempts.get()).isEqualTo(1);
-		verify(tokenFetcher).invalidateToken("catalog", "/orders");
+		verify(tokenFetcher).invalidateToken("catalog", "/orders", "test-token");
 	}
 
 	@Test

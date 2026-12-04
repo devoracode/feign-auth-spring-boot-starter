@@ -1200,13 +1200,16 @@ auth:
 
 判定过期后：
 
-1. 调用 `invalidateToken` 删除缓存；
+1. 调用 `invalidateToken` 删除缓存；删除时带上**本次请求实际发出的令牌**（取自最终请求的鉴权头，按 `token-prefix` 剥离后比较）——只有缓存里仍是它才会删除，迟到的 401 不会误删其他线程已刷新的新令牌；
 2. 删除成功 → 抛 `RetryableException`，由 Feign 的 `Retryer` 决定是否重放；即使不重放，下次调用也会重新取号；
-3. 删除失败（冷却期内或缓存已空）→ 抛不可重试的 `FeignAuthTokenException`，消息含 `token eviction skipped (cooldown or cache empty), request not retried`。
+3. 缓存里已是**别的**令牌（其他线程/实例已刷新）→ 不删除，同样抛 `RetryableException`，消息为 `OAuth2 token already refreshed elsewhere`，重放会直接用上新令牌；
+4. 删除未命中（冷却期内或缓存已空）→ 抛不可重试的 `FeignAuthTokenException`，消息含 `token eviction skipped (cooldown or cache empty), request not retried`。
+
+> 取不到实际令牌时（请求头缺失、前缀不匹配、值为空白）退化为无条件删除，与 2.0.0 行为一致。使用方自建的 `TokenStore` 未重写 `remove(key, expectedToken)` 时同样退化为无条件删除。
 
 同一 `{服务名}:{clientId}` 的驱逐有 **30 秒冷却**（**常量**，硬编码）：
 
-- 冷却自「确实删掉了缓存令牌」起算；缓存早已被自身 TTL 淘汰干净、本次什么都没删的空转**不**写入冷却时间戳（否则会把随后真正能删掉的令牌一并锁死 30 秒）。
+- 冷却自「确实删掉了缓存令牌」起算；缓存早已被自身 TTL 淘汰干净、本次什么都没删的空转**不**写入冷却时间戳（否则会把随后真正能删掉的令牌一并锁死 30 秒）；「已被别人刷新」的驱逐同样不写入冷却——缓存里那个新令牌仍可能有效。
 - 冷却期内的重复过期响应不再清缓存、不再重放，直接抛 `FeignAuthTokenException`。
 - 目的：远端持续 401 时不形成「401 → 刷新 → 401」风暴轰击 IdP。
 - 冷却期内的 WARN：`FeignAuth [oauth2] eviction suppressed by cooldown: service='...', clientId='...'`。

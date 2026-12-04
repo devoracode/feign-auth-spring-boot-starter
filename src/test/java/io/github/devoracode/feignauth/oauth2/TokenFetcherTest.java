@@ -192,6 +192,51 @@ class TokenFetcherTest {
 	}
 
 	@Test
+	void evictingTheTokenThatWasUsedReportsEvicted() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.setServices(services(oauth2Service(client("c1"))));
+		TokenStore tokenStore = mock(TokenStore.class);
+		when(tokenStore.remove("svc:c1", "used")).thenReturn(true);
+		TokenFetcher tokenFetcher = createTokenFetcher(properties, tokenStore);
+
+		// 请求用的正是缓存里那个令牌：按值驱逐成功，冷却起算
+		assertThat(tokenFetcher.invalidateToken("svc", "/api/x", "used")).isEqualTo(TokenFetcher.EvictionOutcome.EVICTED);
+		assertThat(tokenFetcher.invalidateToken("svc", "/api/x", "used")).isEqualTo(TokenFetcher.EvictionOutcome.SUPPRESSED);
+	}
+
+	@Test
+	void late401OfAnAlreadyRefreshedTokenDoesNotEvictTheNewOne() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.setServices(services(oauth2Service(client("c1"))));
+		TokenStore tokenStore = mock(TokenStore.class);
+		// 缓存里已换成 new-token，而迟到的 401 来自 old-token：按值删除未命中
+		when(tokenStore.remove("svc:c1", "old-token")).thenReturn(false);
+		when(tokenStore.get("svc:c1")).thenReturn(token("new-token"));
+		TokenFetcher tokenFetcher = createTokenFetcher(properties, tokenStore);
+
+		assertThat(tokenFetcher.invalidateToken("svc", "/api/x", "old-token"))
+				.isEqualTo(TokenFetcher.EvictionOutcome.REFRESHED_ELSEWHERE);
+		// 新令牌没有被误删，也不该起算冷却（否则下一次真实的过期驱逐会被锁死 30 秒）
+		verify(tokenStore, never()).remove("svc:c1");
+		assertThat(tokenFetcher.invalidateToken("svc", "/api/x", "new-token"))
+				.isEqualTo(TokenFetcher.EvictionOutcome.ABSENT);
+	}
+
+	@Test
+	void missingExpectedTokenFallsBackToUnconditionalEviction() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.setServices(services(oauth2Service(client("c1"))));
+		TokenStore tokenStore = mock(TokenStore.class);
+		when(tokenStore.remove("svc:c1")).thenReturn(true);
+		TokenFetcher tokenFetcher = createTokenFetcher(properties, tokenStore);
+
+		// 读不到请求实际用的令牌时退化为旧语义：无条件驱逐
+		assertThat(tokenFetcher.invalidateToken("svc", "/api/x", null))
+				.isEqualTo(TokenFetcher.EvictionOutcome.EVICTED);
+		verify(tokenStore).remove("svc:c1");
+	}
+
+	@Test
 	void doesNotCacheResponseWithoutAValidToken() throws IOException {
 		FeignAuthProperties properties = new FeignAuthProperties();
 		properties.setServices(services(oauth2Service(client("c1"))));

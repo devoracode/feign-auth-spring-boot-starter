@@ -28,4 +28,16 @@ public interface TokenStore {
      * @return 实际移除缓存条目时返回 {@code true}
      */
     boolean remove(String key);
+
+    /**
+     * 仅当键中仍是期望的令牌时才移除，避免迟到的驱逐误删并发写入的新令牌。
+     * <p>默认退化为 {@link #remove(String)}（不比较）：只实现旧方法的自建 store 行为不变。
+     * <p>例：{@code boolean removed = store.remove("orders:default", usedAccessToken)}。
+     * @param key 缓存逻辑键
+     * @param expectedAccessToken 调用方实际使用过的令牌；{@code null} 表示无从比较，按无条件删除处理
+     * @return 实际移除了期望的令牌时返回 {@code true}
+     */
+    default boolean remove(String key, String expectedAccessToken) {
+        return remove(key);
+    }
 }

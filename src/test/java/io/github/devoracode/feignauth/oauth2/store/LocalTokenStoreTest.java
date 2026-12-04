@@ -82,6 +82,47 @@ class LocalTokenStoreTest {
 		assertThat(store.get("measure:telemetry")).isSameAs(refreshed);
 	}
 
+	@Test
+	void conditionalRemoveDeletesOnlyTheMatchingToken() {
+		OAuth2AccessToken used = token("token-used", System.currentTimeMillis() + 60_000L);
+		store.put("measure:telemetry", used);
+
+		// 迟到的 401 携带的是旧令牌，缓存里已是新令牌：按值删除必须落空，新令牌保留
+		assertThat(store.remove("measure:telemetry", "token-rotated")).isFalse();
+		assertThat(store.get("measure:telemetry")).isSameAs(used);
+
+		assertThat(store.remove("measure:telemetry", "token-used")).isTrue();
+		assertThat(store.get("measure:telemetry")).isNull();
+	}
+
+	@Test
+	void defaultConditionalRemoveKeepsLegacySemanticsForCustomStores() {
+		// 只实现三个旧方法的自建 store 不重写新默认方法：必须退化为无条件 remove，行为不变
+		OAuth2AccessToken[] holder = new OAuth2AccessToken[1];
+		TokenStore legacy = new TokenStore() {
+			@Override
+			public OAuth2AccessToken get(String key) {
+				return holder[0];
+			}
+
+			@Override
+			public void put(String key, OAuth2AccessToken token) {
+				holder[0] = token;
+			}
+
+			@Override
+			public boolean remove(String key) {
+				boolean present = holder[0] != null;
+				holder[0] = null;
+				return present;
+			}
+		};
+		legacy.put("k", token("t", System.currentTimeMillis() + 60_000L));
+
+		assertThat(legacy.remove("k", "some-other-token")).isTrue();
+		assertThat(legacy.get("k")).isNull();
+	}
+
 	private static OAuth2AccessToken token(String accessToken, long expireAt) {
 		OAuth2AccessToken token = new OAuth2AccessToken();
 		token.setAccessToken(accessToken);

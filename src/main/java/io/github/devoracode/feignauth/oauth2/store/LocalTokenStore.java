@@ -36,4 +36,18 @@ public class LocalTokenStore implements TokenStore {
     public boolean remove(String key) {
         return cache.remove(key) != null;
     }
+
+    /**
+     * {@inheritDoc}
+     * <p>按令牌值做 CAS 删除：缓存里已是别的令牌（被并发刷新）时不动它。
+     */
+    @Override
+    public boolean remove(String key, String expectedAccessToken) {
+        if (expectedAccessToken == null) {
+            return remove(key);
+        }
+        OAuth2AccessToken current = cache.get(key);
+        return current != null && expectedAccessToken.equals(current.getAccessToken())
+                && cache.remove(key, current);
+    }
 }

@@ -28,8 +28,10 @@ import java.util.Map;
 import static io.github.devoracode.feignauth.feign.FeignAuthStatusHandler.MAX_ERROR_BODY_BYTES;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -138,7 +140,7 @@ class FeignAuthStatusMessageTest {
 	@Test
 	void evictedTokenMessageDoesNotPromiseAReplay() {
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
-		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(true);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), any())).thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
 		CountingBody body = paddedBody("unauthorized", MAX_ERROR_BODY_BYTES * 2);
 
 		Exception exception = handler("measure", oauth2Service("measure", BASE_URL, "/api/measure"), tokenFetcher)
@@ -157,7 +159,7 @@ class FeignAuthStatusMessageTest {
 	@Test
 	void suppressedEvictionMessageAnnouncesNoRetry() {
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
-		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(false);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), any())).thenReturn(TokenFetcher.EvictionOutcome.SUPPRESSED);
 		CountingBody body = paddedBody("locked", MAX_ERROR_BODY_BYTES * 2);
 
 		Exception exception = handler("measure", oauth2Service("measure", BASE_URL, "/api/measure"), tokenFetcher)
@@ -176,7 +178,7 @@ class FeignAuthStatusMessageTest {
 		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
 		service.getAuth().setResponseStatusField("code");
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
-		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(false);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), any())).thenReturn(TokenFetcher.EvictionOutcome.SUPPRESSED);
 		Response response = response(200, BASE_URL + MEASURE_PATH).toBuilder()
 				.body(EXPIRED_BODY, StandardCharsets.UTF_8).build();
 
@@ -197,7 +199,7 @@ class FeignAuthStatusMessageTest {
 		service.getAuth().setResponseStatusField("code");
 		service.getAuth().getExpiredTokenStatuses().add(10001);
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
-		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(false);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), any())).thenReturn(TokenFetcher.EvictionOutcome.SUPPRESSED);
 		Response response = response(200, BASE_URL + MEASURE_PATH).toBuilder()
 				.body("{\"code\":10001}", StandardCharsets.UTF_8).build();
 
@@ -214,7 +216,7 @@ class FeignAuthStatusMessageTest {
 		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
 		service.getAuth().setResponseStatusField("code");
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
-		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(true);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), any())).thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
 		Response response = response(200, BASE_URL + MEASURE_PATH).toBuilder()
 				.body(EXPIRED_BODY, StandardCharsets.UTF_8).build();
 
@@ -224,6 +226,78 @@ class FeignAuthStatusMessageTest {
 		assertThat(exception).isInstanceOf(RetryableException.class);
 		assertThat(((RetryableException) exception).status()).isEqualTo(200);
 		assertThat(messageOf(exception)).contains("421");
+	}
+
+	@Test
+	void evictionComparesTheTokenThatWasActuallySent() {
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), anyString()))
+				.thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
+
+		Exception exception = handler("measure", oauth2Service("measure", BASE_URL, "/api/measure"), tokenFetcher)
+				.handle("MeasureClient#get", responseWithToken(401, BASE_URL + MEASURE_PATH, "x-token", "used-token"));
+
+		// 驱逐必须携带「这次请求实际发出去的令牌」：迟到 401 才能与已刷新的缓存区分开
+		assertThat(exception).isInstanceOf(RetryableException.class);
+		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH, "used-token");
+	}
+
+	@Test
+	void tokenPrefixIsStrippedBeforeComparison() {
+		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
+		service.getAuth().setTokenPrefix("Bearer ");
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), anyString()))
+				.thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
+
+		handler("measure", service, tokenFetcher)
+				.handle("MeasureClient#get", responseWithToken(401, BASE_URL + MEASURE_PATH, "x-token", "Bearer abc"));
+
+		// 配置了 token-prefix 时缓存里存的是不带前缀的令牌
+		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH, "abc");
+	}
+
+	@Test
+	void missingAuthHeaderFallsBackToUnconditionalEviction() {
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), any()))
+				.thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
+
+		handler("measure", oauth2Service("measure", BASE_URL, "/api/measure"), tokenFetcher)
+				.handle("MeasureClient#get", response(401, BASE_URL + MEASURE_PATH));
+
+		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH, null);
+	}
+
+	@Test
+	void headerWithMismatchedPrefixIsNotTreatedAsTheToken() {
+		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
+		service.getAuth().setTokenPrefix("Bearer ");
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), any()))
+				.thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
+
+		handler("measure", service, tokenFetcher)
+				.handle("MeasureClient#get", responseWithToken(401, BASE_URL + MEASURE_PATH, "x-token", "Basic abc"));
+
+		// 前缀对不上说明这个头不是 starter 注入的：不能把整串当令牌去比对
+		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH, null);
+	}
+
+	@Test
+	void alreadyRefreshedElsewhereIsRetriedWithoutTouchingTheNewToken() {
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), anyString()))
+				.thenReturn(TokenFetcher.EvictionOutcome.REFRESHED_ELSEWHERE);
+
+		Exception exception = handler("measure", oauth2Service("measure", BASE_URL, "/api/measure"), tokenFetcher)
+				.handle("MeasureClient#get", responseWithToken(401, BASE_URL + MEASURE_PATH, "x-token", "used-token"));
+
+		// 别的线程已刷新：缓存不动，但请求仍值得重放一次（会用上新令牌）
+		assertThat(exception).isInstanceOf(RetryableException.class);
+		assertThat(((RetryableException) exception).retryAfter()).isNotNull();
+		assertThat(messageOf(exception))
+				.isEqualTo("FeignAuth: service 'measure' returned 401, OAuth2 token already refreshed elsewhere");
 	}
 
 	// ── 远程正文的读取 ──────────────────────────────────────────────────────
@@ -273,7 +347,7 @@ class FeignAuthStatusMessageTest {
 		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
 		service.getAuth().setResponseStatusField("code");
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
-		when(tokenFetcher.invalidateToken(anyString(), anyString())).thenReturn(true);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), any())).thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
 		CountingBody body = paddedBody(EXPIRED_BODY, MAX_ERROR_BODY_BYTES);
 		Response response = response(500, BASE_URL + MEASURE_PATH, body);
 
@@ -281,7 +355,7 @@ class FeignAuthStatusMessageTest {
 
 		assertThat(exception).isInstanceOf(RetryableException.class);
 		assertThat(body.bytesRead()).isEqualTo(MAX_ERROR_BODY_BYTES);
-		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH);
+		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH, null);
 	}
 
 	@Test
@@ -289,14 +363,14 @@ class FeignAuthStatusMessageTest {
 		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
 		service.getAuth().setResponseStatusField("data.status.code");
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
-		when(tokenFetcher.invalidateToken("measure", MEASURE_PATH)).thenReturn(true);
+		when(tokenFetcher.invalidateToken("measure", MEASURE_PATH, null)).thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
 		Response response = response(500, BASE_URL + MEASURE_PATH).toBuilder()
 				.body("{\"data\":{\"status\":{\"code\":\"421\"}}}", StandardCharsets.UTF_8).build();
 
 		Exception exception = handler("measure", service, tokenFetcher).handle("MeasureClient#get", response);
 
 		assertThat(exception).isInstanceOf(RetryableException.class);
-		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH);
+		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH, null);
 	}
 
 	@Test
@@ -390,6 +464,18 @@ class FeignAuthStatusMessageTest {
 	private static Response response(int status, String url) {
 		Request request = Request.create(Request.HttpMethod.GET, url,
 				Collections.<String, Collection<String>>emptyMap(),
+				null, StandardCharsets.UTF_8, new RequestTemplate());
+		return Response.builder()
+				.status(status)
+				.reason("test")
+				.request(request)
+				.headers(Collections.<String, Collection<String>>emptyMap())
+				.build();
+	}
+
+	private static Response responseWithToken(int status, String url, String headerName, String headerValue) {
+		Request request = Request.create(Request.HttpMethod.GET, url,
+				Collections.singletonMap(headerName, Collections.singletonList(headerValue)),
 				null, StandardCharsets.UTF_8, new RequestTemplate());
 		return Response.builder()
 				.status(status)

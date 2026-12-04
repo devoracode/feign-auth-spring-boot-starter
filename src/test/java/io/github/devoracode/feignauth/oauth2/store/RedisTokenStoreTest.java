@@ -212,6 +212,33 @@ class RedisTokenStoreTest {
 		assertThat(store.remove("svc:client")).isTrue();
 	}
 
+	@Test
+	void conditionalRemoveComparesTheExpectedTokenByDigest() {
+		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
+
+		store.remove("svc:client", "t");
+
+		// 按值删除走 Lua 比对：期望令牌只以 SHA-1 摘要进入参数，明文不进命令日志
+		verify(redisTemplate, never()).delete(REDIS_KEY);
+		ArgumentCaptor<RedisScript> scriptCaptor = ArgumentCaptor.forClass(RedisScript.class);
+		verify(redisTemplate).execute(scriptCaptor.capture(), eq(Collections.singletonList(REDIS_KEY)),
+				eq("8efd86fb78a56a5145ed7739dcb00c78581c5375"));
+		assertThat(scriptCaptor.getValue().getScriptAsString())
+				.contains("sha1hex").contains("accessToken").contains("del");
+	}
+
+	@Test
+	void unconditionalRemoveStillDeletesWithoutComparing() {
+		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+		when(redisTemplate.delete(REDIS_KEY)).thenReturn(Boolean.TRUE);
+		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
+
+		// 读不到请求实际用的令牌时退化为旧语义：直接删除
+		assertThat(store.remove("svc:client")).isTrue();
+		verify(redisTemplate).delete(REDIS_KEY);
+	}
+
 	private static StringRedisTemplate mockTemplateWithValues() {
 		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
 		@SuppressWarnings("unchecked")
