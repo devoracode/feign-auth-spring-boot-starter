@@ -65,7 +65,7 @@ Spring Boot Starter，为 OpenFeign 提供**多服务鉴权自动注入**与**�
 - 静态固定 Header：在 YAML 中配置 `request-headers`（业务请求）与 `token-request-headers`（Token 请求）
 - 动态 Header 注入：实现 `HeaderCustomizer` 接口，按服务维度注入任意动态计算的 Header
 - 可插拔缓存机制：支持本地缓存（ConcurrentHashMap）和 Redis 缓存，自动清理过期 Token
-- 可插拔锁机制：支持本地锁（分段 ReentrantLock）和 Redis 分布式锁，防止并发请求重复获取 Token
+- 可插拔锁机制：支持本地锁（按 key 的公平 ReentrantLock）和 Redis 分布式锁，防止并发请求重复获取 Token
 - 无匹配服务时默认快速失败（抛 `FeignAuthConfigurationException`），可配置 `feign-auth.fail-on-no-match: false` 回退为 WARN 后放行
 
 ### 1.2 概念模型
@@ -1126,14 +1126,15 @@ feign-auth:
 
 | Provider | 锁实现 | 说明 |
 |---|---|---|
-| `local` | 定长分段锁（64 个 ReentrantLock，按 key 哈希取模） | 单实例内互斥，无锁对象清理需求 |
+| `local` | 按 key 创建的公平锁（`ReentrantLock` + 引用计数回收） | 单实例内互斥，不同 key 之间无冲突 |
 | `redis` | Redis SETNX + Lua 脚本 | 分布式互斥，防止多实例重复请求 |
 
 **本地锁特点：**
 
-- 固定 64 个锁分段（**常量**），无动态锁映射表，不存在清理竞态
-- 不同 key 哈希到同一分段时会共享锁，仅影响并发度，不影响正确性
+- 每个 key 一把公平锁：不存在两个 key 抢同一把锁的「假冲突」，慢的 token 端点不会拖住无关服务
+- 锁对象按引用计数回收：持锁与排队中的线程都计入引用，计数归零才移除条目，不会在仍有线程排队时换用新锁；映射表大小只与同时在用的 key 数量有关
 - 等待上限固定 10 秒，不可配置；超时抛 `Failed to acquire lock for key: <key>`，不再无限阻塞业务线程
+- 本地锁**没有租期**，不会因超时被强行剥夺：回调卡死时该 key 的后续调用会等满 10 秒后失败，而不是让两个线程同时取号。持锁超过 10 秒时记一条 WARN（`FeignAuth [local-lock] callable exceeded lock hold limit for key: ...`），用于定位是哪个 key 卡住
 
 **Redis 锁参数**（配置位于 `feign-auth.cache.redis`，仅影响内置 Redis 锁）：
 
@@ -2038,7 +2039,8 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | Feign 错误响应正文保留上限 | `65536` 字节（64 KiB） | `FeignAuthStatusHandler` |
 | 令牌驱逐冷却 | `30` 秒 | `TokenFetcher` |
 | `expires_in` 搜索深度 | `3` 层 | `OAuth2TokenResponseParser` |
-| 本地锁分段数 | `64` | `LocalLockProvider` |
+| 本地锁条目回收 | 引用计数归零即移除 | `LocalLockProvider` |
+| 本地锁持锁告警阈值 | `10s`（与等待上限同值） | `LocalLockProvider` |
 | 本地锁等待上限 / Redis 锁默认等待上限 | `10s` / `10s` | `LocalLockProvider` / `FeignAuthProperties.Redis` |
 | Redis 锁 TTL / 退避 | `30` 秒 / `50ms` → `400ms` 基准（±25% 抖动，实际 300~500ms） | `RedisLockProvider` |
 | 默认 Retryer | 仅 `GET`、`HEAD`、`OPTIONS`；最多 `2` 次尝试，初始退避参数 `100ms`，等待上限 `1s` | `SafeMethodRetryer` |

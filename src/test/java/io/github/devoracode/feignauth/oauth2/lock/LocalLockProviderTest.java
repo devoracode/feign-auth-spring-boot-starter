@@ -1,6 +1,8 @@
 package io.github.devoracode.feignauth.oauth2.lock;
 
+import ch.qos.logback.classic.Level;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
+import io.github.devoracode.feignauth.feign.LogCaptures;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
@@ -116,6 +118,104 @@ class LocalLockProviderTest {
 		finally {
 			release.countDown();
 			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void differentKeysNeverBlockEachOther() throws Exception {
+		// 分段锁下这两个 key 可能落到同一段；按 key 建锁后彼此完全独立
+		CountDownLatch entered = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		try {
+			executor.submit(() -> provider.execute("svc-a:client", () -> {
+				entered.countDown();
+				release.await();
+				return null;
+			}));
+			assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+
+			assertThat(provider.execute("svc-b:client", () -> "ok")).isEqualTo("ok");
+		}
+		finally {
+			release.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void releasesLockEntryOnceNoCallerUsesTheKey() {
+		assertThat(provider.trackedKeyCount()).isZero();
+
+		provider.execute("key", () -> "ok");
+		assertThat(provider.trackedKeyCount()).isZero();
+
+		assertThatThrownBy(() -> provider.execute("key", () -> {
+			throw new IllegalStateException("boom");
+		})).isInstanceOf(FeignAuthTokenException.class);
+		assertThat(provider.trackedKeyCount()).isZero();
+	}
+
+	@Test
+	void keepsLockEntryWhileCallersAreStillWaiting() throws Exception {
+		LocalLockProvider shortWaitProvider = new LocalLockProvider(5_000L);
+		CountDownLatch entered = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			executor.submit(() -> shortWaitProvider.execute("key", () -> {
+				entered.countDown();
+				release.await();
+				return null;
+			}));
+			assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+			assertThat(shortWaitProvider.trackedReferences("key")).isEqualTo(1);
+
+			Future<?> second = executor.submit(() -> shortWaitProvider.execute("key", () -> "second"));
+			// 等待线程完成 retain 后引用计数为 2：持锁线程释放时条目仍被排队线程引用
+			long deadline = System.currentTimeMillis() + 5_000L;
+			while (shortWaitProvider.trackedReferences("key") < 2 && System.currentTimeMillis() < deadline) {
+				Thread.sleep(10L);
+			}
+			assertThat(shortWaitProvider.trackedReferences("key")).isEqualTo(2);
+
+			release.countDown();
+			assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo("second");
+			assertThat(shortWaitProvider.trackedKeyCount()).isZero();
+		}
+		finally {
+			release.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void warnsWhenCallableHoldsTheLockLongerThanTheLimit() throws Exception {
+		LocalLockProvider shortHoldProvider = new LocalLockProvider(5_000L, 50L);
+		LogCaptures captures = LogCaptures.attach(LocalLockProvider.class);
+		try {
+			shortHoldProvider.execute("slow-key", () -> {
+				Thread.sleep(120L);
+				return null;
+			});
+
+			assertThat(captures.count(Level.WARN)).isEqualTo(1L);
+			assertThat(captures.contains(Level.WARN, "slow-key")).isTrue();
+		}
+		finally {
+			captures.detach();
+		}
+	}
+
+	@Test
+	void doesNotWarnWhenCallableIsFast() {
+		LogCaptures captures = LogCaptures.attach(LocalLockProvider.class);
+		try {
+			provider.execute("fast-key", () -> "ok");
+			assertThat(captures.count(Level.WARN)).isZero();
+		}
+		finally {
+			captures.detach();
 		}
 	}
 
