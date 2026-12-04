@@ -303,6 +303,21 @@ class FeignAuthPropertiesTest {
 	}
 
 	@Test
+	void serviceNameContainingColonIsRejectedAtStartup() {
+		// 服务名是令牌缓存键与锁键的前缀定界符（serviceName + ":" + clientId）：
+		// 允许冒号时，服务 a 的客户端 b:c 与服务 a:b 的客户端 c 会拼出同一个键，令牌可跨服务串用
+		FeignAuthProperties properties = new FeignAuthProperties();
+		FeignAuthProperties.Service service = new FeignAuthProperties.Service();
+		service.setBaseUrl("https://api.example.com");
+		properties.getServices().put("order:read", service);
+
+		assertThatThrownBy(properties::afterPropertiesSet)
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.services.order:read")
+				.hasMessageContaining("must not contain ':'");
+	}
+
+	@Test
 	void baseUrlValueIsEchoedInTheException() {
 		// 配置值原样回显，使用方要能拿它和自己的配置文件逐字对照
 		assertThatThrownBy(propertiesWithBaseUrl("ftp://user:secret-value@api.example.com")::afterPropertiesSet)

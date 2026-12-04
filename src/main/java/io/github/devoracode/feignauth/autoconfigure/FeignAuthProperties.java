@@ -134,6 +134,7 @@ public class FeignAuthProperties implements InitializingBean {
         if (service == null) {
             return;
         }
+        validateServiceName(name);
         validateServiceBaseUrl(name, service);
         if (service.getAuth() == null) {
             return;
@@ -149,6 +150,18 @@ public class FeignAuthProperties implements InitializingBean {
         }
         validateExpiredTokenStatuses(keyPrefix, auth);
         validateClientAuthentication(keyPrefix, auth);
+    }
+
+    /**
+     * 校验服务名不含冒号；服务名是令牌缓存键与锁键的前缀定界符，含冒号会让不同服务拼出同一个键。
+     * <p>例：{@code feign-auth.services.order.base-url} 中的 {@code order} 为服务名。
+     * @param name 服务名，可为 {@code null}
+     * @throws FeignAuthConfigurationException 服务名含冒号
+     */
+    private static void validateServiceName(String name) {
+        if (name != null && name.indexOf(':') >= 0) {
+            throw invalid("feign-auth.services." + name, name, "must not contain ':'");
+        }
     }
 
     /**
