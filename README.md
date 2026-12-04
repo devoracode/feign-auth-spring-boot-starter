@@ -1148,7 +1148,7 @@ feign-auth:
 
 - 锁租期 `lock-ttl-seconds`：默认 30 秒，从成功获取锁开始计时，不是令牌的缓存 TTL
 - 重试间隔从 50 毫秒指数退避到 400 毫秒**基准**，并叠加 ±25% 抖动（实际 300~500 毫秒），避免大量实例同时重试。抖动叠在基准封顶**之后**：先叠抖动再截断的话，基准一封顶间隔就退化成固定的 400 毫秒，多实例反而会在同一时刻重试
-- 等待总时长受 `lock-wait-timeout` 限制（默认 10 秒），与 `lock-max-retries` 谁先到达就按谁停止；仍未获取到锁则抛 `Failed to acquire lock for key: <key>`
+- 等待总时长受 `lock-wait-timeout` 限制（默认 10 秒），与 `lock-max-retries` 谁先到达就按谁停止；仍未获取到锁则抛 `Failed to acquire lock for key: <key>`。同步 Redis 命令不能在执行中被业务线程取消；如果 `SET NX` 在截止时间后才返回，本次获取按超时处理，迟到成功取得的锁会先按 UUID 原子释放，业务回调不会执行
 - 解锁采用 Lua 脚本原子操作（比对持有者标识后再 `DEL`），避免并发竞态、不会误删他人的锁
 - 仅在成功获取锁后执行解锁；解锁失败只记 WARN，锁会随 TTL 过期
 - 取号回调耗时超过锁租期时记录 WARN：此时锁可能已被其他实例获得，存在重复取号风险；请保证 token endpoint 总耗时小于 `lock-ttl-seconds`

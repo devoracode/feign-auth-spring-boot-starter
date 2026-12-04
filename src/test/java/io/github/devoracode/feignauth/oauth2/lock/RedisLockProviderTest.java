@@ -14,6 +14,8 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -87,6 +89,64 @@ class RedisLockProviderTest {
 		assertThat(elapsedMillis).isLessThan(1_000L);
 		verify(this.valueOperations, org.mockito.Mockito.atLeastOnce()).setIfAbsent(
 				eq("feign-auth:lock:svc:client"), anyString(), eq(30L), eq(TimeUnit.SECONDS));
+	}
+
+	@Test
+	void slowSuccessfulAcquisitionAfterDeadlineDoesNotRunCallableAndReleasesLock() {
+		FeignAuthProperties.Cache cache = new FeignAuthProperties.Cache();
+		cache.getRedis().setLockWaitTimeout(Duration.ofMillis(100L));
+		AtomicLong clock = new AtomicLong();
+		RedisLockProvider configuredProvider = new RedisLockProvider(this.redisTemplate, cache.getRedis(),
+				clock::get);
+		when(this.redisTemplate.opsForValue()).thenReturn(this.valueOperations);
+		when(this.valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class)))
+				.thenAnswer(invocation -> {
+					// 模拟 Redis 命令在等待预算耗尽后才返回，而且它最终拿到了锁
+					clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(101L));
+					return true;
+				});
+		AtomicBoolean callbackRan = new AtomicBoolean();
+
+		assertThatThrownBy(() -> configuredProvider.execute("svc:client", () -> {
+			callbackRan.set(true);
+			return "token";
+		}))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessage("Failed to acquire lock for key: svc:client");
+
+		assertThat(callbackRan).isFalse();
+		// 迟到的 SETNX 已经产生了持有者，必须按 UUID 原子释放，不能留给业务回调
+		verify(this.redisTemplate).execute(any(RedisScript.class),
+				eq(Collections.singletonList("feign-auth:lock:svc:client")), anyString());
+	}
+
+	@Test
+	void slowFailedAcquisitionAfterDeadlineDoesNotIssueAnotherRedisCommand() {
+		FeignAuthProperties.Cache cache = new FeignAuthProperties.Cache();
+		cache.getRedis().setLockWaitTimeout(Duration.ofMillis(100L));
+		cache.getRedis().setLockMaxRetries(1_000);
+		AtomicLong clock = new AtomicLong();
+		RedisLockProvider configuredProvider = new RedisLockProvider(this.redisTemplate, cache.getRedis(),
+				clock::get);
+		when(this.redisTemplate.opsForValue()).thenReturn(this.valueOperations);
+		when(this.valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class)))
+				.thenAnswer(invocation -> {
+					// 命令耗时超过整个等待预算，结果仍是未拿到锁
+					clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(101L));
+					return false;
+				});
+		AtomicBoolean callbackRan = new AtomicBoolean();
+
+		assertThatThrownBy(() -> configuredProvider.execute("svc:client", () -> {
+			callbackRan.set(true);
+			return "token";
+		}))
+				.isInstanceOf(FeignAuthTokenException.class)
+				.hasMessage("Failed to acquire lock for key: svc:client");
+
+		assertThat(callbackRan).isFalse();
+		verify(this.valueOperations, times(1)).setIfAbsent(eq("feign-auth:lock:svc:client"),
+				anyString(), eq(30L), eq(TimeUnit.SECONDS));
 	}
 
 	@Test
