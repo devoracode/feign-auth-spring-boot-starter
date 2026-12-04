@@ -26,6 +26,22 @@ import static org.mockito.Mockito.when;
 class FeignAuthRequestInterceptorTest {
 
 	@Test
+	void blankTokenPrefixIsTreatedAsNoPrefix() {
+		FeignAuthProperties.Service service = service("api-key", auth -> {
+			auth.setHeaderName("Authorization");
+			auth.setTokenPrefix(" ");
+			auth.setValue("sk-test");
+		});
+		RequestTemplate template = template("https://api.example.com", "/api/orders/1");
+
+		interceptorWith(service, null).apply(template);
+
+		// 空白前缀与未配置同义（header-name/token-header 已用 defaultIfBlank 口径）：
+		// 不能把笔误的空格拼到凭证前面
+		assertThat(template.headers().get("Authorization")).containsExactly("sk-test");
+	}
+
+	@Test
 	void apiKeyHeaderKeepsSingleValueAfterRepeatedApply() {
 		FeignAuthProperties.Service service = service("api-key", auth -> {
 			auth.setHeaderName("Authorization");

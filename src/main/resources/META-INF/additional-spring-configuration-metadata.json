@@ -69,7 +69,7 @@
     {
       "name": "feign-auth.services.*.auth.token-prefix",
       "type": "java.lang.String",
-      "description": "Optional prefix prepended to the header value, e.g. \"Bearer \". Applies to both OAuth2 and API key auth types."
+      "description": "Optional prefix prepended to the header value, e.g. \"Bearer \". Applies to both OAuth2 and API key auth types. A blank value is treated as no prefix; otherwise the value is used verbatim (trailing spaces are significant)."
     },
     {
       "name": "feign-auth.services.*.auth.value",
@@ -106,12 +106,12 @@
     {
       "name": "feign-auth.services.*.auth.request-fields.client-id",
       "type": "java.lang.String",
-      "description": "OAuth2 request field name for client id. When not set, defaults to client_id."
+      "description": "OAuth2 request field name for client id. When not set or blank, defaults to client_id."
     },
     {
       "name": "feign-auth.services.*.auth.request-fields.client-secret",
       "type": "java.lang.String",
-      "description": "OAuth2 request field name for client secret. When not set, defaults to client_secret."
+      "description": "OAuth2 request field name for client secret. When not set or blank, defaults to client_secret."
     },
     {
       "name": "feign-auth.services.*.auth.request-fields.grant-type",

@@ -300,6 +300,21 @@ class FeignAuthStatusMessageTest {
 				.isEqualTo("FeignAuth: service 'measure' returned 401, OAuth2 token already refreshed elsewhere");
 	}
 
+	@Test
+	void blankTokenPrefixIsNotTreatedAsPartOfTheHeader() {
+		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
+		service.getAuth().setTokenPrefix(" ");
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), any()))
+				.thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
+
+		handler("measure", service, tokenFetcher)
+				.handle("MeasureClient#get", responseWithToken(401, BASE_URL + MEASURE_PATH, "x-token", "used-token"));
+
+		// 空白前缀与注入侧同口径：视为没有前缀，整串就是令牌
+		verify(tokenFetcher).invalidateToken("measure", MEASURE_PATH, "used-token");
+	}
+
 	// ── 远程正文的读取 ──────────────────────────────────────────────────────
 
 	@Test

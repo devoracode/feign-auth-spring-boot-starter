@@ -35,7 +35,8 @@ final class TokenRequestParameters {
 		parameters.put(clientSecretField(fields), client.getSecret());
 
 		if (StringUtils.isBlank(fields.getClientId()) && StringUtils.isBlank(fields.getClientSecret())) {
-			parameters.put("grant_type", StringUtils.defaultString(client.getGrantType(), "client_credentials"));
+			parameters.put("grant_type",
+					StringUtils.defaultIfBlank(client.getGrantType(), "client_credentials"));
 		}
 		else if (StringUtils.isNotBlank(fields.getGrantType()) && StringUtils.isNotBlank(client.getGrantType())) {
 			parameters.put(fields.getGrantType(), client.getGrantType());
@@ -55,14 +56,14 @@ final class TokenRequestParameters {
 		parameters.remove(clientSecretField(fields));
 	}
 
-	/** 取配置的客户端 ID 字段名，仅在未指定时回退到协议默认值。 */
+	/** 取配置的客户端 ID 字段名，未指定或空白时回退到协议默认值。 */
 	private static String clientIdField(FeignAuthProperties.RequestFields fields) {
-		return StringUtils.defaultString(fields.getClientId(), "client_id");
+		return StringUtils.defaultIfBlank(fields.getClientId(), "client_id");
 	}
 
-	/** 取配置的客户端密钥字段名，仅在未指定时回退到协议默认值。 */
+	/** 取配置的客户端密钥字段名，未指定或空白时回退到协议默认值。 */
 	private static String clientSecretField(FeignAuthProperties.RequestFields fields) {
-		return StringUtils.defaultString(fields.getClientSecret(), "client_secret");
+		return StringUtils.defaultIfBlank(fields.getClientSecret(), "client_secret");
 	}
 
 }

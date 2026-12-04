@@ -465,7 +465,7 @@ feign-auth:
 | `client-authentication` | String | `auto` | OAuth2 | 凭证发送方式：`auto` / `basic` / `parameters` |
 | `token-header` | String | `x-token` | OAuth2 | 业务请求中写入令牌的 Header 名 |
 | `header-name` | String | `Authorization` | API Key | 业务请求中写入密钥的 Header 名 |
-| `token-prefix` | String | 空 | 通用 | 拼接在 Header 值前面的前缀，如 `"Bearer "` |
+| `token-prefix` | String | 空 | 通用 | 拼接在 Header 值前面的前缀，如 `"Bearer "`；纯空白视为未配置 |
 | `value` | String | 无 | API Key | 固定密钥值 |
 | `expire-ahead-seconds` | long | `60` | OAuth2 | 提前多少秒刷新令牌；必须 ≥ 0，且不得大于令牌有效期能支撑的范围（超出时生效 TTL 抬到寿命的 1/10 并打 WARN） |
 | `token-field` | String | 无 | OAuth2 | 从令牌响应提取 access token 的点分路径 |
@@ -499,7 +499,7 @@ feign-auth:
 
 **`token-prefix`**
 
-对两种认证类型都生效，直接字符串拼接，不做 trim：
+对两种认证类型都生效，直接字符串拼接，不做 trim。**纯空白前缀与未配置同义**（不会拼出多余空格）；非空白前缀原样保留，所以 `"Bearer "` 的尾随空格必须保留：
 
 ```yaml
 token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
@@ -535,6 +535,8 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `grant-type` | String | `grant_type` | 请求中 grant type 的字段名（仅在自定义字段名场景生效） |
 
 字段名同时用于**剥离凭据**：走 Basic 认证时，starter 用同一份字段名口径从参数表里移除凭据，因此改名后两侧依然对齐。
+
+空白（`""` / 纯空格）与未配置同义，回退到上表的默认字段名——否则会拼出空参数名，IdP 收不到 `client_id`。`clients[].grant-type` 为空白时同样回退到 `client_credentials`。
 
 ### 5.7 `cache`
 

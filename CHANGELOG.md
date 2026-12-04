@@ -68,12 +68,13 @@
 - **空白路径前缀悄悄变成兜底**：`auth.path-prefixes` / `clients[].path-prefixes` 里的 null、空串或纯空白条目归一化后落进 `/` 兜底分支——一条笔误的空串会让该凭证悄悄匹配所有路径，扩大凭证的使用范围且无任何提示。现在启动期按非法配置拒绝，消息点名到具体键（客户端前缀细化到 `clients[i]` 下标）；要匹配所有路径请显式写 `/`。**注意**：此前含空白前缀条目仍能启动的配置现在会启动失败
 - **过期/坏值令牌清理误删并发写入的新令牌（W2 窗口）**：两个内置 `TokenStore` 读到过期条目、Redis 读到无法反序列化的坏值时都是无条件 `remove(key)` / `DEL`——判断期间另一个线程/实例完成刷新并写入新令牌时，这次清理会把**新令牌**删掉，下一个请求只好再取一次号。现改为「比对后删除」：本地缓存用 `ConcurrentHashMap.remove(key, token)` 只摘掉读到的那个条目；Redis 用 Lua 脚本 `GET → sha1hex 比对 → DEL`，过期条目与坏值都走它，仅当键里仍是刚读到的值才删除，且期望值只传 SHA-1 摘要、令牌明文不进命令日志。模板层读取失败时拿不到原始值比对，改为只记 WARN 不删除、交给键 TTL 兜底。后果原本只是多一次 IdP 调用（有 30s 驱逐冷却兜底），此修复消除该窗口
 - **迟到 401 驱逐掉别人刚刷新的令牌（P2-4）**：在途请求超过 30 秒冷却窗口后才带着 401 返回时，`invalidateToken` 只认缓存键、不认令牌值，会把缓存里**已被其他线程/实例刷新**的新令牌一并删掉——新令牌随后再取一次号，IdP 调用量翻倍，而冷却窗口（30 秒内）对此无能为力。现在驱逐按值比对：`TokenStore` 新增 `remove(key, expectedAccessToken)`（Java 8 `default` 方法，默认委托旧的无条件删除，自建 store 行为不变）；本地缓存按 `accessToken` CAS 删除，Redis 用 Lua 脚本 `GET → cjson.decode → sha1hex(accessToken) 比对 → DEL`（兼容带 `@class` 的旧条目，期望值只传摘要）。状态处理器从**最终**请求的鉴权头取本次实际发送的令牌（头名按 `auth.resolveHeaderName()` 大小写不敏感匹配，按 `token-prefix` 剥离；取不到则退化为无条件删除）。驱逐结果细分为 `EvictionOutcome` 四态：`EVICTED` 重放并起算冷却；`REFRESHED_ELSEWHERE`（缓存里是别的令牌）不删除、不写冷却，但仍重放一次并给出新文案 `OAuth2 token already refreshed elsewhere`；`SUPPRESSED` / `ABSENT` 保持原有不可重试语义
+- **空白配置值不再原样拼进请求（P2-5）**：`request-fields.client-id` / `client-secret` 配成空白时，此前会拼出空参数名（`""=id`），IdP 收不到 `client_id`；`clients[].grant-type` 为空白时会发出空的 `grant_type`；`token-prefix: " "` 会把一个空格拼到凭证前面。这与 `header-name` / `token-header` 早已使用的 `defaultIfBlank` 口径不一致。现四处统一为「空白与未配置同义」：字段名回退 `client_id` / `client_secret`，grant-type 回退 `client_credentials`，空白前缀视为无前缀。`token-prefix` 的非空白值仍原样保留（`"Bearer "` 的尾随空格有意义，不做 trim）；注入侧与 401 驱逐侧的剥离口径同步
 
 ### 测试
 
 - 新增 `FeignRedisIntegrationTest`（真实 Redis 下的令牌缓存与锁）、`FeignAuthEffectiveTargetTest`（动态 target / 绝对 URL）、`FeignAuthRetryPolicyTest`（只重放读请求）、`OAuth2ExceptionPropagationTest`（异常类型与脱敏）、`JsonUtilsTest`；扩充 `LocalLockProviderTest` / `RedisLockProviderTest`（等待超时、退避与租期告警）；`LocalTokenStoreTest` / `RedisTokenStoreTest` 补 W2 并发刷新用例（本地用 mock 令牌在 `isExpired()` 求值期间写入新令牌；Redis 断言过期条目与坏值都走比对脚本、钉住 SHA-1 参数、模板层读失败不删除），`FeignRedisIntegrationTest` 补过期条目与坏值「比对后删除」的真实 Redis 用例（CI 腿执行）；`TokenFetcherTest` 补 `EvictionOutcome` 四态（按值命中、已刷新、缺失退化），`FeignAuthStatusMessageTest` 补「从最终请求头取实际令牌」与 `already refreshed elsewhere` 文案用例，`FeignRedisIntegrationTest` 补按 accessToken 比对的真实 Redis 用例
 - 取号相关测试统一在用例结束时关闭自建的 `OAuth2TokenRequestClient`（单个关闭失败不阻断其余清理），仅验证路由与缓存驱逐的用例改用模拟客户端，不再启动真实连接池与回收线程
-- 全量测试 `Tests run: 360, Failures: 0, Errors: 0, Skipped: 1`（`target/surefire-reports` 汇总，25 个测试类）；CI 的四个组合（JDK 8 / 17 × Boot 2.2.5 + Feign 10.7.4 / Boot 2.7.18 + Feign 11.10）均已跑通
+- 全量测试 `Tests run: 364, Failures: 0, Errors: 0, Skipped: 1`（`target/surefire-reports` 汇总，25 个测试类）；CI 的四个组合（JDK 8 / 17 × Boot 2.2.5 + Feign 10.7.4 / Boot 2.7.18 + Feign 11.10）均已跑通
 
 ### 2.1.0 升级自查清单
 

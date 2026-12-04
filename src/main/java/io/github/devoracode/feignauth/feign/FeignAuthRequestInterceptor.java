@@ -266,10 +266,13 @@ public class FeignAuthRequestInterceptor implements RequestInterceptor, Ordered 
         return headerName;
     }
 
-    /** 取凭证前缀；未配置时返回空串，避免拼接出字面量 {@code null}。 */
+    /**
+     * 取凭证前缀；未配置或纯空白时返回空串，避免拼接出字面量 {@code null} 或多余空格。
+     * <p>非空白前缀原样保留（{@code "Bearer "} 的尾随空格有意义）。
+     */
     private static String prefix(FeignAuthProperties.Auth auth) {
         String prefix = auth.getTokenPrefix();
-        return StringUtils.defaultString(prefix);
+        return StringUtils.isBlank(prefix) ? "" : prefix;
     }
 
     /** 先清除同名头再写入新值，避免 Feign 重放在旧头后追加。 */

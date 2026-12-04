@@ -335,6 +335,44 @@ class OAuth2TokenRequestClientTest {
 	}
 
 	@Test
+	void blankRequestFieldNamesFallBackToTheProtocolDefaults() {
+		AtomicReference<String> receivedBody = new AtomicReference<>();
+		this.server.createContext("/token", exchange -> {
+			receivedBody.set(readRequestBody(exchange));
+			respond(exchange, 200, "{\"access_token\":\"t\",\"expires_in\":600}");
+		});
+		FeignAuthProperties.Service service = service(this.tokenUrl);
+		service.getAuth().getRequestFields().setClientId(" ");
+		service.getAuth().getRequestFields().setClientSecret("");
+		OAuth2TokenRequestClient client = createClient(new FeignAuthProperties.Http());
+
+		client.requestToken("svc", service, clientCredentials());
+
+		// 空白字段名与未配置同义：否则会拼出空键，IdP 收不到 client_id
+		assertThat(parseJsonBody(receivedBody.get()))
+				.containsEntry("client_id", "id")
+				.containsEntry("client_secret", "secret")
+				.doesNotContainKey(" ");
+	}
+
+	@Test
+	void blankGrantTypeFallsBackToClientCredentials() {
+		AtomicReference<String> receivedBody = new AtomicReference<>();
+		this.server.createContext("/token", exchange -> {
+			receivedBody.set(readRequestBody(exchange));
+			respond(exchange, 200, "{\"access_token\":\"t\",\"expires_in\":600}");
+		});
+		FeignAuthProperties.Client client = clientCredentials();
+		client.setGrantType(" ");
+		OAuth2TokenRequestClient tokenClient = createClient(new FeignAuthProperties.Http());
+
+		tokenClient.requestToken("svc", service(this.tokenUrl), client);
+
+		// 空白 grant-type 不能原样发出空 grant_type
+		assertThat(parseJsonBody(receivedBody.get())).containsEntry("grant_type", "client_credentials");
+	}
+
+	@Test
 	void oversizedSuccessResponseIsRejectedAtTheLimit() {
 		this.server.createContext("/token", exchange -> respond(exchange, 200,
 				"{\"access_token\":\"" + repeat('a', 2 * 1024 * 1024) + "\",\"expires_in\":600}"));
