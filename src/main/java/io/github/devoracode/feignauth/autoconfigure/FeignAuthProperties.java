@@ -58,8 +58,7 @@ public class FeignAuthProperties implements InitializingBean {
         if (isRedisProvider(this.getCache())) {
             validateRedis(this.getCache().getRedis());
         }
-        warnIfLockLeaseShorterThanTokenRequest(this.getHttp(), this.getCache());
-        warnIfLocalLockWaitShorterThanTokenRequest(this.getHttp(), this.getCache());
+        warnIfTokenRequestExceedsLockBudget(this.getHttp(), this.getCache());
         if (this.services != null) {
             this.services.forEach(FeignAuthProperties::validateService);
         }
@@ -93,59 +92,44 @@ public class FeignAuthProperties implements InitializingBean {
     }
 
     /**
-     * Redis 锁是一次性租期（{@code SETNX uuid EX lock-ttl-seconds}），取号在锁的保护下同步进行。
-     * 取号耗时超过租期时，锁在回调中途就到期了——别的实例能拿到锁并重复取一次号，
-     * 令牌端点收到的流量翻倍，而这正是这把锁要防的事。
+     * 启动期把「取号最坏耗时」与当前锁的预算对一遍：最坏耗时是三个 HTTP 超时之和
+     * （等连接池 + 建连 + 读响应，三段可以依次耗尽）。
      *
-     * <p>取号的最坏耗时是三个 HTTP 超时之和：等连接池 + 建连 + 读响应，三个阶段可以依次耗尽。
-     * 这里在启动期把两者的关系点出来，不等到运行时重复取号了才发现（运行期那条 WARN 是事后才记的）。
+     * <p>Redis 锁是一次性租期（{@code SETNX uuid EX lock-ttl-seconds}），取号在锁的保护下同步进行；
+     * 租期短于最坏耗时时锁会在回调中途到期，别的实例能拿到锁并重复取一次号，令牌端点流量翻倍，
+     * 而这正是这把锁要防的事。本地锁没有租期（{@code ReentrantLock} 持有到回调结束），但有固定
+     * 10 秒的等待上限，超时后同键的并发调用会直接失败，防击穿逻辑把「等缓存」变成了「等失败」。
      *
-     * <p>只记 WARN 不拦启动：租期短于最坏耗时只意味着「极端情况下可能重复取号」，配置本身仍能工作，
-     * 拦启动会让升级直接失败。本地锁没有租期（{@code ReentrantLock} 持有到回调结束），故不检查。
+     * <p>两种情况都只记 WARN 不拦启动：配置本身仍能工作，拦启动会让升级直接失败。
      */
-    private static void warnIfLockLeaseShorterThanTokenRequest(Http http, Cache cache) {
-        if (!isRedisProvider(cache)) {
-            return;
-        }
+    private static void warnIfTokenRequestExceedsLockBudget(Http http, Cache cache) {
         long connectionRequestMillis = HttpTimeouts.toMillis("feign-auth.http.connection-request-timeout",
                 http.getConnectionRequestTimeout());
         long connectMillis = HttpTimeouts.toMillis("feign-auth.http.connect-timeout", http.getConnectTimeout());
         long socketMillis = HttpTimeouts.toMillis("feign-auth.http.socket-timeout", http.getSocketTimeout());
         long worstCaseMillis = connectionRequestMillis + connectMillis + socketMillis;
-        long leaseSeconds = cache.getRedis().getLockTtlSeconds();
-        if (leaseSeconds * 1000L < worstCaseMillis && log.isWarnEnabled()) {
-            log.warn("FeignAuth: feign-auth.cache.redis.lock-ttl-seconds={}s ({}ms) is shorter than the worst-case"
-                + " token request time ({}ms = feign-auth.http.connection-request-timeout {}ms + connect-timeout {}ms"
-                + " + socket-timeout {}ms); the Redis lock may expire while the token is being fetched, and"
-                + " another instance may fetch a duplicate token", leaseSeconds, leaseSeconds * 1000L,
-                worstCaseMillis, connectionRequestMillis, connectMillis, socketMillis);
-        }
-    }
-
-    /** {@code cache.provider} 是否为 redis；与 Bean 装配条件一致，忽略大小写。 */
-    private static boolean isRedisProvider(Cache cache) {
-        return "redis".equalsIgnoreCase(cache.getProvider());
-    }
-
-    /**
-     * 本地锁的等待上限固定 10 秒（{@code LocalLockProvider}），不可配置。取号的最坏耗时
-     * （三个 HTTP 超时之和）超过它时，慢取号期间同键的并发调用会等锁超时而失败——
-     * 防击穿逻辑把「等缓存」变成了「等失败」。与租期检查同一口径：只记 WARN 不拦启动。
-     */
-    private static void warnIfLocalLockWaitShorterThanTokenRequest(Http http, Cache cache) {
         if (isRedisProvider(cache)) {
+            long leaseSeconds = cache.getRedis().getLockTtlSeconds();
+            if (leaseSeconds * 1000L < worstCaseMillis && log.isWarnEnabled()) {
+                log.warn("FeignAuth: feign-auth.cache.redis.lock-ttl-seconds={}s ({}ms) is shorter than the worst-case"
+                    + " token request time ({}ms = feign-auth.http.connection-request-timeout {}ms + connect-timeout {}ms"
+                    + " + socket-timeout {}ms); the Redis lock may expire while the token is being fetched, and"
+                    + " another instance may fetch a duplicate token", leaseSeconds, leaseSeconds * 1000L,
+                    worstCaseMillis, connectionRequestMillis, connectMillis, socketMillis);
+            }
             return;
         }
-        long worstCaseMillis = HttpTimeouts.toMillis("feign-auth.http.connection-request-timeout",
-                http.getConnectionRequestTimeout())
-                + HttpTimeouts.toMillis("feign-auth.http.connect-timeout", http.getConnectTimeout())
-                + HttpTimeouts.toMillis("feign-auth.http.socket-timeout", http.getSocketTimeout());
         if (worstCaseMillis > 10_000L && log.isWarnEnabled()) {
             log.warn("FeignAuth: worst-case token request time ({}ms) exceeds the fixed local lock wait"
                 + " (10000ms); concurrent callers on the same cache key will fail while a slow token"
                 + " fetch is in progress; reduce feign-auth.http.* timeouts if the IdP is normally slow",
                 worstCaseMillis);
         }
+    }
+
+    /** {@code cache.provider} 是否为 redis；与 Bean 装配条件一致，忽略大小写。 */
+    private static boolean isRedisProvider(Cache cache) {
+        return "redis".equalsIgnoreCase(cache.getProvider());
     }
 
     /**
