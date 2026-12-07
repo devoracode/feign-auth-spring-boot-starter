@@ -146,7 +146,7 @@ public class FeignAuthProperties implements InitializingBean {
     }
 
     /**
-     * 校验单个服务的令牌时效、过期状态、客户端认证方式与路径前缀；缺失或非法的认证类型仍由请求期匹配拦截。
+     * 校验单个服务的令牌时效、过期状态、客户端认证方式、路径前缀及 OAuth2 客户端 ID 的唯一性。
      */
     private static void validateService(String name, Service service) {
         if (service == null) {
@@ -169,12 +169,30 @@ public class FeignAuthProperties implements InitializingBean {
         validateExpiredTokenStatuses(keyPrefix, auth);
         validateClientAuthentication(keyPrefix, auth);
         validatePathPrefixes(keyPrefix + "path-prefixes", auth.getPathPrefixes());
+        validateClients(keyPrefix + "clients", auth);
+    }
+
+    private static void validateClients(String keyPrefix, Auth auth) {
         List<Client> clients = auth.getClients();
-        if (clients != null) {
-            for (int i = 0; i < clients.size(); i++) {
-                Client client = clients.get(i);
-                if (client != null) {
-                    validatePathPrefixes(keyPrefix + "clients[" + i + "].path-prefixes", client.getPathPrefixes());
+        if (clients == null) {
+            return;
+        }
+        boolean oauth2 = auth.isOAuth2();
+        Map<String, Integer> clientIndexesById = new HashMap<>();
+        for (int i = 0; i < clients.size(); i++) {
+            Client client = clients.get(i);
+            if (client == null) {
+                continue;
+            }
+            String clientKey = keyPrefix + "[" + i + "]";
+            validatePathPrefixes(clientKey + ".path-prefixes", client.getPathPrefixes());
+            String id = client.getId();
+            if (oauth2 && StringUtils.isNotBlank(id)) {
+                Integer firstIndex = clientIndexesById.putIfAbsent(id, i);
+                if (firstIndex != null) {
+                    throw invalid(clientKey + ".id", id,
+                            "must be unique within the OAuth2 service; already used by "
+                                    + keyPrefix + "[" + firstIndex + "].id");
                 }
             }
         }

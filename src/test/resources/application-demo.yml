@@ -40,10 +40,6 @@ feign-auth:
 
           - id: sdgerhertgsfgseredfs
             secret: secret-ertyertwh82423452375203947234
-            path-prefixes:
-              - /api/measure/telemetry
-          - id: sdgerhertgsfgseredfs
-            secret: secret-ertyertwh82423452375203947234
 
     measure-2:
       base-url: https://api.service-a.com

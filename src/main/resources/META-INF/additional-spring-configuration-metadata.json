@@ -126,7 +126,7 @@
     {
       "name": "feign-auth.services.*.auth.clients[].id",
       "type": "java.lang.String",
-      "description": "OAuth2 client id."
+      "description": "OAuth2 client ID. Non-blank IDs must be unique within the service."
     },
     {
       "name": "feign-auth.services.*.auth.clients[].secret",

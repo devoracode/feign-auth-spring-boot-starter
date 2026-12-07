@@ -599,10 +599,13 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `feign-auth.services.<name>.auth.expired-token-statuses` | 不含 null；未配 `response-status-field` 时每项必须在 100–599 |
 | `feign-auth.services.<name>.auth.client-authentication` | `auto` / `basic` / `parameters`（忽略大小写） |
 | `feign-auth.services.<name>.auth.path-prefixes` | 不含 null / 空白条目；要匹配所有路径请显式写 `/` |
+| `feign-auth.services.<name>.auth.clients[i].id` | 同一 OAuth2 服务内已配置的非空白 ID 必须唯一，按原值区分大小写 |
 | `feign-auth.services.<name>.auth.clients[i].path-prefixes` | 不含 null / 空白条目；要匹配所有路径请显式写 `/` |
 | `feign-auth.services.<name>.base-url` | 非空；带 scheme 与 host 的 http(s) 绝对地址 |
 
 > `client-authentication` **不能为空**：写成 `client-authentication:`（无值）会绑定成 null，启动期按非法值拒绝。
+
+> 多个路径使用同一套凭证时，可以把前缀合并到同一个 Client 的 `path-prefixes`。如果这些路径原本就能落到同一套默认凭证，可以只保留默认 Client。
 
 > `cache.redis.*` 四项只在 `provider=redis` 时校验。`local` 模式下这些配置不会被任何 Bean 读取，写错也不拦启动。
 

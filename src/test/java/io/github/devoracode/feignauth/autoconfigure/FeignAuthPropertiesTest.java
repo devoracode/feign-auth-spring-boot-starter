@@ -29,6 +29,7 @@ class FeignAuthPropertiesTest {
 		FeignAuthProperties properties = new Binder(ConfigurationPropertySources.from(propertySources))
 				.bind("feign-auth", Bindable.of(FeignAuthProperties.class))
 				.orElseThrow(IllegalStateException::new);
+		properties.afterPropertiesSet();
 
 		assertThat(properties.getServices()).containsKeys("measure", "measure-2", "psr", "ast", "cons", "cons2", "cons3");
 
@@ -46,10 +47,10 @@ class FeignAuthPropertiesTest {
 		assertThat(measureAuth.getRequestFields().getClientId()).isEqualTo("clientId");
 		assertThat(measureAuth.getRequestFields().getClientSecret()).isEqualTo("clientSecret");
 		assertThat(measureAuth.getRequestFields().getGrantType()).isEqualTo("grantType");
-		assertThat(measureAuth.getClients()).hasSize(3);
+		assertThat(measureAuth.getClients()).hasSize(2);
 		assertThat(measureAuth.getClients().get(0).getId()).isEqualTo("xxxxxxeeeee");
 		assertThat(measureAuth.getClients().get(0).getPathPrefixes()).containsExactly("/api/measure/event", "/api/measure/event2");
-		assertThat(measureAuth.getClients().get(2).isDefaultClient()).isTrue();
+		assertThat(measureAuth.getClients().get(1).isDefaultClient()).isTrue();
 
 		FeignAuthProperties.Auth consAuth = properties.getServices().get("cons").getAuth();
 		assertThat(consAuth.isApiKey()).isTrue();

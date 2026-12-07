@@ -101,6 +101,36 @@ class FeignAuthAutoConfigurationTest {
 	}
 
 	@Test
+	void duplicateOAuth2ClientIdFailsStartupEvenForDifferentRoutes() {
+		this.runner.withPropertyValues(
+				"feign-auth.services.orders.base-url=https://orders.example.com",
+				"feign-auth.services.orders.auth.type=oauth2",
+				"feign-auth.services.orders.auth.clients[0].id=shared-client",
+				"feign-auth.services.orders.auth.clients[0].path-prefixes[0]=/orders",
+				"feign-auth.services.orders.auth.clients[1].id=shared-client",
+				"feign-auth.services.orders.auth.clients[1].path-prefixes[0]=/reports")
+				.run(context -> {
+					assertThat(context).hasFailed();
+					assertThat(context.getStartupFailure())
+							.hasRootCauseInstanceOf(FeignAuthConfigurationException.class)
+							.hasStackTraceContaining("feign-auth.services.orders.auth.clients[1].id=shared-client")
+							.hasStackTraceContaining("already used by feign-auth.services.orders.auth.clients[0].id");
+				});
+	}
+
+	@Test
+	void distinctOAuth2ServicesCanUseTheSameClientId() {
+		this.runner.withPropertyValues(
+				"feign-auth.services.orders.base-url=https://orders.example.com",
+				"feign-auth.services.orders.auth.type=oauth2",
+				"feign-auth.services.orders.auth.clients[0].id=shared-client",
+				"feign-auth.services.reports.base-url=https://reports.example.com",
+				"feign-auth.services.reports.auth.type=oauth2",
+				"feign-auth.services.reports.auth.clients[0].id=shared-client")
+				.run(context -> assertThat(context).hasNotFailed());
+	}
+
+	@Test
 	void redisProviderWithoutConnectionFactoryNamesTheRootCause() {
 		// provider=redis 却没有 RedisConnectionFactory 时，两个 redis Bean 的条件都不成立，
 		// 使用方只能看到「TokenStore 注入不上」这条与根因无关的 NoSuchBeanDefinitionException
