@@ -163,7 +163,7 @@ class LocalLockProviderTest {
 		CountDownLatch release = new CountDownLatch(1);
 		ExecutorService executor = Executors.newFixedThreadPool(2);
 		try {
-			executor.submit(() -> shortWaitProvider.execute("key", () -> {
+			Future<?> first = executor.submit(() -> shortWaitProvider.execute("key", () -> {
 				entered.countDown();
 				release.await();
 				return null;
@@ -181,6 +181,8 @@ class LocalLockProviderTest {
 
 			release.countDown();
 			assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo("second");
+			// 第一个线程 unlock 后可能还没走到 release，等它结束再断言条目已回收
+			first.get(5, TimeUnit.SECONDS);
 			assertThat(shortWaitProvider.trackedKeyCount()).isZero();
 		}
 		finally {

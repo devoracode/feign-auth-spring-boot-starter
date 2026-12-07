@@ -15,17 +15,24 @@ concurrency:
 
 jobs:
   test:
-    name: tests (JDK ${{ matrix.java }}, Boot ${{ matrix.stack.boot }}, Feign ${{ matrix.stack.feign }})
+    name: tests (JDK ${{ matrix.java }}, Boot ${{ matrix.boot }}, Feign ${{ matrix.feign }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        java: ['8', '17']
-        stack:
-          - boot: '2.2.5.RELEASE'
+        include:
+          - java: '8'
+            boot: '2.2.5.RELEASE'
             feign: '10.7.4'
-          - boot: '2.7.18'
+          - java: '8'
+            boot: '2.7.18'
             feign: '11.10'
+          - java: '17'
+            boot: '2.7.18'
+            feign: '11.10'
+          - java: '17'
+            boot: '3.2.4'
+            feign: '13.6'
     services:
       redis:
         image: redis:7.2-alpine
@@ -56,6 +63,6 @@ jobs:
         run: |
           : "${REDIS_PORT:?Redis service port is required}"
           mvn --batch-mode --no-transfer-progress clean test \
-            "-Dspring-boot.version=${{ matrix.stack.boot }}" \
-            "-Dfeign.version=${{ matrix.stack.feign }}" \
+            "-Dspring-boot.version=${{ matrix.boot }}" \
+            "-Dfeign.version=${{ matrix.feign }}" \
             "-Dfeign-auth.test.redis-port=$REDIS_PORT"

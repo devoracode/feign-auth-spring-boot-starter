@@ -2,8 +2,6 @@
 
 Spring Boot Starter，为 OpenFeign 提供**多服务鉴权自动注入**与**自定义 Header 扩展**。将不同第三方 API 的 Token 获取、缓存、注入逻辑集中到配置文件中，业务 FeignClient 统一使用 `FeignClientConfig` 即可；如需注入动态计算的自定义 Header，实现 `HeaderCustomizer` 接口并注册为 Spring Bean 即可。
 
-> 适用版本：**2.1.0-SNAPSHOT**（配置根键 `feign-auth`）· Java 8+ · Spring Boot 2.2.x ~ 2.7.x
-
 **本文是本项目的完整使用指南**，覆盖从安装到生产落地的全部内容：
 
 - 每个配置项的类型、默认值、适用范围与**校验时机**（启动期 / 请求期）
@@ -146,12 +144,12 @@ Feign 业务请求
 
 | 项 | 要求 | 说明 |
 |---|---|---|
-| Java | 8+ | starter 以 `source/target 1.8` 编译 |
-| Spring Boot | 2.2.x ~ 2.7.x | 依赖管理基线 2.2.5；自动配置同时注册 `spring.factories`（≤2.6）与 `AutoConfiguration.imports`（2.7+） |
-| OpenFeign | starter 传递引入 | 建议通过对应的 Spring Cloud BOM 引入 `spring-cloud-starter-openfeign` 以统一版本；`feign-core` 由 starter 传递引入，使用 BOM 时版本以 BOM 为准 |
+| Java | 8+ | starter 以 `source/target 1.8` 编译；Boot 3 运行需 JDK 17+ |
+| Spring Boot | 2.2.x ~ 3.5.x | 依赖管理基线 2.2.5；自动配置同时注册 `spring.factories`（≤2.6）与 `AutoConfiguration.imports`（2.7+）；Boot 3 需 JDK 17 |
+| OpenFeign | 使用方自行引入 | 建议通过对应的 Spring Cloud BOM 引入 `spring-cloud-starter-openfeign` 以统一版本；`feign-core` 是 starter 的 optional 编译依赖，不向下传递 |
 | Apache HttpClient 4.x | starter 传递引入 | 仅用于 OAuth2 取号，不需要你声明 |
 | SLF4J | starter 传递引入 API | 日志由应用配置的 SLF4J 实现输出，starter 不额外引入日志实现 |
-| Spring Data Redis | 仅 `provider: redis` 时需要 | 对 `spring-boot-starter-data-redis` 是 `optional`，**不传递** |
+| Spring Data Redis | 仅 `provider: redis` 时需要 | 对 `spring-boot-starter-data-redis` 是 `optional`，**不传递**；Boot 2.x 连接键为 `spring.redis.*`，Boot 3 为 `spring.data.redis.*` |
 
 只用默认的 `cache.provider: local` 时，classpath 上不需要任何 Redis 依赖。
 
@@ -198,8 +196,12 @@ implementation 'org.springframework.boot:spring-boot-starter-data-redis'
 | 2.2.x、2.3.x | `Hoxton` | 2.2.x |
 | 2.4.x、2.5.x | `2020.0.x` | 3.0.x |
 | 2.6.x、2.7.x | `2021.0.x` | 3.1.x |
+| 3.0.x、3.1.x | `2022.0.x` | 4.0.x |
+| 3.2.x、3.3.x | `2023.0.x` | 4.1.x |
+| 3.4.x | `2024.0.x` | 4.2.x |
+| 3.5.x | `2025.0.x` | 4.3.x |
 
-> Maven 默认使用 Spring Boot 2.2.5.RELEASE + feign-core 10.7.4。CI 在 JDK 8 和 17 上分别验证这组基线与 Spring Boot 2.7.18 + feign-core 11.10，两组都运行真实 HTTP 和 Redis 的取号、鉴权及重试集成测试。
+> Maven 默认使用 Spring Boot 2.2.5.RELEASE + feign-core 10.7.4。CI 验证 JDK 8 + Boot 2.2.5 + feign 10.7.4、JDK 8/17 + Boot 2.7.18 + feign 11.10、JDK 17 + Boot 3.2.4 + feign 13.6，都运行真实 HTTP 和 Redis 的取号、鉴权及重试集成测试。Spring Boot 3.x 要求 JDK 17，Redis 连接键为 `spring.data.redis.*`（2.x 为 `spring.redis.*`）；starter 自身仍输出 Java 8 字节码，同一条制品同时支持两代。
 
 本地 `mvn test` 默认不需要 Redis。若要运行这条集成测试，先在 `127.0.0.1` 启动独立的测试 Redis，再指定端口（示例为 `16399`）。测试只清理本次运行创建的键。
 
@@ -1146,7 +1148,7 @@ feign-auth:
 **Redis 缓存特点：**
 
 - 利用 Redis TTL 自动过期机制，多实例共享 Token，避免重复获取
-- 使用 `provider: redis` 需自行声明 `org.springframework.boot:spring-boot-starter-data-redis`（starter 对它的依赖是 `optional`，不会传递进来），再配置 Redis 连接（`spring.redis.*` 等）使容器中存在 `RedisConnectionFactory`；只用 `provider: local` 时无需任何 Redis 依赖，classpath 上也不会出现 Spring Data Redis
+- 使用 `provider: redis` 需自行声明 `org.springframework.boot:spring-boot-starter-data-redis`（starter 对它的依赖是 `optional`，不会传递进来），再配置 Redis 连接（`spring.redis.*` 等；Boot 3 为 `spring.data.redis.*`）使容器中存在 `RedisConnectionFactory`；只用 `provider: local` 时无需任何 Redis 依赖，classpath 上也不会出现 Spring Data Redis
 - 容器内**没有** `RedisConnectionFactory` 时（依赖被排除、`RedisAutoConfiguration` 被 exclude 等），启动即抛 `FeignAuthConfigurationException` 并在信息里点名 `feign-auth.cache.provider=redis` 与两种修法（补 Redis 配置或改回 `local`），不再是一句看不出根因的 `NoSuchBeanDefinitionException: TokenStore`
 - 存储格式：键为纯 String（见 [5.7](#57-cache) 的 Key 格式表），值为**固定类型的 JSON**（只含 `accessToken` / `ttl` / `expireAt` 三个字段，不带任何类型元数据），由 starter 自建的 `StringRedisTemplate`（键值均为 `StringRedisSerializer`）读写，令牌 JSON 经内部 `JsonUtils`（固定配置的 `ObjectMapper`）序列化与反序列化，**不借用**容器中已有的 `RedisTemplate` / `StringRedisTemplate` Bean 及其序列化器，因此使用方或其他组件的序列化配置不会破坏令牌读写
 - 令牌条目不写 `@class` 之类的类型信息，读取时也**不以值里的类名决定实例化哪个类**：即使 Redis 被第三方写入（共享实例、弱口令、与其他业务共库等），恶意载荷也只会被拒绝并清理，不会被实例化；早期版本写入的带 `@class` 条目仍可正常读出，无需清缓存
@@ -2018,7 +2020,7 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `FeignAuth: invalid configuration feign-auth.cache.provider=..., must be either 'local' or 'redis'` | provider 拼错/空 | 改为合法值 |
 | `FeignAuth: invalid configuration feign-auth.http.*` | 超时/池大小越界 | 见 [5.8](#58-http) |
 | `FeignAuth: invalid configuration feign-auth.services.*.auth.expired-token-statuses=...` | 未配 `response-status-field` 时值不在 100–599 | 改正状态码，或改用 `response-status-field` + 业务码 |
-| `FeignAuth: feign-auth.cache.provider=redis but no RedisConnectionFactory...` | 未引入 data-redis 或排除了 RedisAutoConfiguration | 补依赖并配置 `spring.redis.*`，或改 `local` |
+| `FeignAuth: feign-auth.cache.provider=redis but no RedisConnectionFactory...` | 未引入 data-redis 或排除了 RedisAutoConfiguration | 补依赖并配置 `spring.redis.*`（Boot 3 为 `spring.data.redis.*`），或改 `local` |
 | `Token request failed: 401, error=invalid_client` | IdP 拒绝凭证 | 核对 id/secret、grant-type、认证方式 |
 | `Token request failed: 400, error=invalid_request` | 请求形态不对 | 确认 Content-Type 与请求体编码一致 |
 | `Token request failed: <异常类型>` | 取号请求或读取响应失败 | 核对 URL、网络和超时配置 |
@@ -2163,7 +2165,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 11. **服务发现（负载均衡名）通常无法匹配**：匹配依赖 target 的真实 scheme/host/port，请显式给 `url` 或接受 `fail-on-no-match` 的放行语义。
 12. **`token-field` 只支持对象键路径**，不支持数组下标。
 13. **`@FeignClient` 的 `name` 与配置中的服务名无绑定**：服务名只用于配置引用、缓存键、日志与定制器。
-14. **2.0.0 的兼容范围**：Spring Boot 2.2.x ~ 2.7.x；更高版本不在当前验证范围内。
+14. **2.0.0 的兼容范围**：Spring Boot 2.2.x ~ 3.5.x（Boot 3 需 JDK 17）；CI 验证到 3.2.4。
 
 ---
 
@@ -2254,7 +2256,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | `Duration` | 时长写法：`5s`、`500ms`、`1m` | [5.8](#58-http) |
 | 占位符 `${...}` | YAML/注解里引用别处的值，如 `${ORDER_SECRET}` 引用环境变量 | [4.1](#41-最小配置) |
 | BOM | 一份「版本清单」依赖，import 之后其它依赖不用逐个写版本号 | [3.2](#32-gradle) |
-| optional 依赖 | 不向下传递的依赖：Redis 是 optional，需要你自己声明；`feign-core` 由 starter 传递引入 | [2](#2-环境要求) |
+| optional 依赖 | 不向下传递的依赖：Redis 与 `feign-core` 都是 optional——Redis 在 `provider: redis` 时需自行声明，`feign-core` 由使用方的 `spring-cloud-starter-openfeign` 提供 | [2](#2-环境要求) |
 | 启动期 / 请求期 | 启动期失败 = 应用起不来；请求期失败 = 能启动，用到才报错。两者的排查方式不同 | [5.9](#59-校验时机矩阵) |
 | 明文 / HTTPS | `http://` 下密钥与令牌在网络上是可读的；starter 不检查协议、也不告警 | [6.6](#66-凭据与传输安全)、[14](#14-生产就绪检查清单) |
 | nonce / HMAC 签名 | 某些对端要求每次请求带一次性随机数与签名，只能自己实现 `HeaderCustomizer` | [8.3](#83-动态-headerheadercustomizer-接口) |

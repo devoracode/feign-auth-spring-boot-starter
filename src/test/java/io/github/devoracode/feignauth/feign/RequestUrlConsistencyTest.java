@@ -8,6 +8,7 @@ import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.Collections;
@@ -54,8 +55,11 @@ class RequestUrlConsistencyTest {
 
 	@Test
 	void usesTheBasePathAsRenderedByFeign() {
-		assertBothSidesAgree("https://api.example.com/%76ersion", "/orders",
-				"https://api.example.com", "/version/orders");
+		// Feign 12 及以前会把 base-url 里的百分号转义解码成字符（%76ersion → version），
+		// Feign 13 起原样保留。断言点不是某一种渲染结果，而是拦截器采用 Feign 实际发出的路径
+		Rendered rendered = render("https://api.example.com/%76ersion", "/orders", null);
+		assertThat(rendered.forward.requestPath).isEqualTo(URI.create(rendered.finalUrl).getRawPath());
+		assertThat(rendered.forward.requestPath).endsWith("/orders");
 	}
 
 	@Test
@@ -103,7 +107,21 @@ class RequestUrlConsistencyTest {
 
 	private static void assertBothSidesAgree(String targetUrl, String methodPath, String query,
 			String expectedBaseUrl, String expectedRequestPath) {
+		Rendered rendered = render(targetUrl, methodPath, query);
 
+		// 核心不变量：Feign 实际发出的 URL，正反两侧拆出来的结果必须一模一样
+		assertThat(rendered.reverse.baseUrl)
+				.as("baseUrl of %s must agree with the interceptor side", rendered.finalUrl)
+				.isEqualTo(rendered.forward.baseUrl);
+		assertThat(rendered.reverse.requestPath)
+				.as("requestPath of %s must agree with the interceptor side", rendered.finalUrl)
+				.isEqualTo(rendered.forward.requestPath);
+
+		assertThat(rendered.forward.baseUrl).isEqualTo(expectedBaseUrl);
+		assertThat(rendered.forward.requestPath).isEqualTo(expectedRequestPath);
+	}
+
+	private static Rendered render(String targetUrl, String methodPath, String query) {
 		// 严格按 Feign 的时序搭模板：BuildTemplateByResolvingArgs 只挂 feignTarget（无 @Param(url=true) 时
 		// 不设 target），拦截器在此刻执行，所以它看到的 path() 就是方法路径本身；之后才由
 		// HardCodedTarget.apply 补上 target 并生成最终请求，那才是 ErrorDecoder 侧 response.request().url()
@@ -127,16 +145,7 @@ class RequestUrlConsistencyTest {
 		FeignAuthStatusHandler handler = new FeignAuthStatusHandler(reverseMatcher, mock(TokenFetcher.class));
 		handler.handle("OrderClient#get", response(401, finalUrl));
 
-		// 核心不变量：Feign 实际发出的 URL，正反两侧拆出来的结果必须一模一样
-		assertThat(reverseMatcher.baseUrl)
-				.as("baseUrl of %s must agree with the interceptor side", finalUrl)
-				.isEqualTo(forwardMatcher.baseUrl);
-		assertThat(reverseMatcher.requestPath)
-				.as("requestPath of %s must agree with the interceptor side", finalUrl)
-				.isEqualTo(forwardMatcher.requestPath);
-
-		assertThat(forwardMatcher.baseUrl).isEqualTo(expectedBaseUrl);
-		assertThat(forwardMatcher.requestPath).isEqualTo(expectedRequestPath);
+		return new Rendered(forwardMatcher, reverseMatcher, finalUrl);
 	}
 
 	private static feign.Response response(int status, String url) {
@@ -149,6 +158,22 @@ class RequestUrlConsistencyTest {
 				.request(request)
 				.headers(Collections.<String, Collection<String>>emptyMap())
 				.build();
+	}
+
+	private static final class Rendered {
+
+		private final RecordingServiceMatcher forward;
+
+		private final RecordingServiceMatcher reverse;
+
+		private final String finalUrl;
+
+		private Rendered(RecordingServiceMatcher forward, RecordingServiceMatcher reverse, String finalUrl) {
+			this.forward = forward;
+			this.reverse = reverse;
+			this.finalUrl = finalUrl;
+		}
+
 	}
 
 	/** 只记录传给 {@code match} 的两个参数，空服务表使其恒返回 {@code null}，不影响拆解结果 */

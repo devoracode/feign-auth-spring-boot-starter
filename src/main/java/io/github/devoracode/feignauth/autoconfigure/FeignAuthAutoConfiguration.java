@@ -111,8 +111,9 @@ public class FeignAuthAutoConfiguration {
     /** 生成 Redis 装配不完整时带有排查方向的启动错误。 */
     private static String redisCacheNotAvailable() {
         return "FeignAuth: feign-auth.cache.provider=redis but no RedisConnectionFactory is available in the"
-            + " context; add spring-boot-starter-data-redis and configure spring.redis.*, or set"
-            + " feign-auth.cache.provider=local for the in-memory cache";
+            + " context; add spring-boot-starter-data-redis and configure spring.data.redis.*"
+            + " (spring.redis.* on Spring Boot 2.x), or set feign-auth.cache.provider=local"
+            + " for the in-memory cache";
     }
 
     // 两个 Redis Bean 必须待在 @ConditionalOnClass 守卫的嵌套类里，不能挂在外层类上：

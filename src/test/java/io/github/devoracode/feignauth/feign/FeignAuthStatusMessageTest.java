@@ -150,9 +150,11 @@ class FeignAuthStatusMessageTest {
 		assertThat(exception).isInstanceOf(RetryableException.class);
 		// 重放不额外等待：retryAfter 取当前时刻，Retryer 遇到已到点的时刻不会睡。
 		// 但它必须保持非 null —— 自定义 Retryer 靠它区分「令牌过期重放」与「传输失败」
-		Date retryAfter = ((RetryableException) exception).retryAfter();
+		// Feign 13 起 retryAfter() 返回 Long 毫秒值，更早版本返回 Date
+		Object retryAfter = ((RetryableException) exception).retryAfter();
 		assertThat(retryAfter).isNotNull();
-		assertThat(retryAfter.getTime()).isLessThanOrEqualTo(System.currentTimeMillis());
+		long retryAfterMillis = retryAfter instanceof Date ? ((Date) retryAfter).getTime() : ((Long) retryAfter);
+		assertThat(retryAfterMillis).isLessThanOrEqualTo(System.currentTimeMillis());
 		assertThat(messageOf(exception)).isEqualTo("FeignAuth: service 'measure' returned 401, OAuth2 token cache evicted");
 		assertThat(body.bytesRead()).isZero();
 	}
