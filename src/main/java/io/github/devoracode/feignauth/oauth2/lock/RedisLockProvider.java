@@ -3,7 +3,10 @@ package io.github.devoracode.feignauth.oauth2.lock;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
+import io.github.devoracode.feignauth.support.RedisKeySlots;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.connection.RedisClusterConnection;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
@@ -35,6 +38,7 @@ public class RedisLockProvider implements LockProvider {
     private final long lockWaitTimeoutMillis;
     private final DefaultRedisScript<Long> unlockScript;
     private final LongSupplier nanoClock;
+    private volatile Boolean clustered;
 
     /** 使用 Redis 连接和 Redis 锁配置创建分布式锁提供者。 */
     public RedisLockProvider(StringRedisTemplate redisTemplate, FeignAuthProperties.Redis redis) {
@@ -67,7 +71,12 @@ public class RedisLockProvider implements LockProvider {
      */
     @Override
     public <T> T execute(String key, Callable<T> callable) {
-        String lockKey = keyPrefix + LOCK_SUFFIX + key;
+        return executeWithOwner(key, (lockKey, owner) -> callable.call());
+    }
+
+    @Override
+    public <T> T executeWithOwner(String key, OwnedCallable<T> callable) {
+        String lockKey = null;
         String requestId = UUID.randomUUID().toString();
         boolean locked = false;
         int retryCount = 0;
@@ -78,6 +87,7 @@ public class RedisLockProvider implements LockProvider {
             // 取锁循环单独收敛：这一段的 Redis 故障意味着锁根本没拿到，
             // 不能读成「锁内执行失败」把排查方向带偏
             try {
+                lockKey = resolveLockKey(key);
                 while (true) {
                     // 上一轮退避可能恰好把预算耗完，此时不能再发一次可能同样缓慢的 Redis 命令
                     if (retryCount > 0 && remainingMillis(deadline) <= 0L) {
@@ -109,7 +119,7 @@ public class RedisLockProvider implements LockProvider {
             }
             long startedAt = this.nanoClock.getAsLong();
             try {
-                return callable.call();
+                return callable.call(lockKey, requestId);
             }
             catch (FeignAuthConfigurationException | FeignAuthTokenException ex) {
                 throw ex;
@@ -137,6 +147,21 @@ public class RedisLockProvider implements LockProvider {
                 }
             }
         }
+    }
+
+    private String resolveLockKey(String key) {
+        String lockKey = keyPrefix + LOCK_SUFFIX + key;
+        String tokenKey = keyPrefix + "token:" + key;
+        if (RedisKeySlots.sameSlot(lockKey, tokenKey)) {
+            return lockKey;
+        }
+        Boolean clusterConnection = this.clustered;
+        if (clusterConnection == null) {
+            clusterConnection = Boolean.TRUE.equals(redisTemplate.execute(
+                    (RedisCallback<Boolean>) connection -> connection instanceof RedisClusterConnection));
+            this.clustered = clusterConnection;
+        }
+        return clusterConnection ? RedisKeySlots.colocatedKey(keyPrefix, "lock-slot:", key, tokenKey) : lockKey;
     }
 
     private long remainingMillis(long deadlineNanos) {

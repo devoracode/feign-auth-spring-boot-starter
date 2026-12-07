@@ -228,10 +228,14 @@ public class TokenFetcher {
 	}
 
 	/** 写入缓存，并把存储层故障收敛为 {@link FeignAuthTokenException}。 */
-	private void putCachedToken(String serviceName, FeignAuthProperties.Client client, String cacheKey,
-			OAuth2AccessToken token) {
+	private boolean putCachedToken(String serviceName, FeignAuthProperties.Client client, String cacheKey,
+			OAuth2AccessToken token, String lockKey, String owner) {
 		try {
+			if (owner != null) {
+				return this.tokenStore.putIfOwner(cacheKey, token, lockKey, owner);
+			}
 			this.tokenStore.put(cacheKey, token);
+			return true;
 		}
 		catch (FeignAuthTokenException | FeignAuthConfigurationException ex) {
 			throw ex;
@@ -275,15 +279,21 @@ public class TokenFetcher {
 
 			return cached.getAccessToken();
 		}
-		return lockProvider.execute(
+		return lockProvider.executeWithOwner(
 				cacheKey,
-				() -> {
+				(lockKey, owner) -> {
 					OAuth2AccessToken cachedAgain = getCachedToken(serviceName, client, cacheKey);
 					if (cachedAgain != null && StringUtils.isNotBlank(cachedAgain.getAccessToken())) {
 						return cachedAgain.getAccessToken();
 					}
 					OAuth2AccessToken refreshed = tokenRequestClient.requestToken(serviceName, service, client);
-					putCachedToken(serviceName, client, cacheKey, refreshed);
+					if (!putCachedToken(serviceName, client, cacheKey, refreshed, lockKey, owner)) {
+						OAuth2AccessToken winner = getCachedToken(serviceName, client, cacheKey);
+						if (winner != null && StringUtils.isNotBlank(winner.getAccessToken())) {
+							return winner.getAccessToken();
+						}
+						throw new FeignAuthTokenException("Token refresh lease expired for key: " + cacheKey);
+					}
 					if (log.isInfoEnabled()) {
 						log.info("FeignAuth [oauth2] fetching new token for service='{}', clientId='{}'",
 								serviceName, client.getId());

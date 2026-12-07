@@ -14,4 +14,14 @@ public interface LockProvider {
      * @return 回调的返回值
      */
     <T> T execute(String key, Callable<T> callable);
+
+    /** 在锁内传递物理锁键和持有者标识。不提供租约标识的实现传入两个 null。 */
+    default <T> T executeWithOwner(String key, OwnedCallable<T> callable) {
+        return execute(key, () -> callable.call(null, null));
+    }
+
+    @FunctionalInterface
+    interface OwnedCallable<T> {
+        T call(String lockKey, String owner) throws Exception;
+    }
 }

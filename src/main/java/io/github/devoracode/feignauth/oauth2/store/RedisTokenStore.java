@@ -3,8 +3,8 @@ package io.github.devoracode.feignauth.oauth2.store;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
 import io.github.devoracode.feignauth.support.JsonUtils;
+import io.github.devoracode.feignauth.support.RedisKeySlots;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.connection.ClusterSlotHashUtil;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -30,6 +30,10 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
     private static final String TOKEN_SUFFIX = "token:";
 
     private static final String EVICTION_COOLDOWN_SUFFIX = "eviction-cooldown:";
+
+    private static final DefaultRedisScript<Long> PUT_IF_OWNER = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end "
+            + "redis.call('setex', KEYS[2], ARGV[2], ARGV[3]) return 1", Long.class);
 
     // 与读到的值原子比对后才删除：GET 与 DEL 之间别的实例可能已写入新令牌，无条件 DEL 会误删它。
     // 期望值只传 SHA-1 摘要，令牌明文不进 Redis 命令日志（口径同 RedisLockProvider 的比对解锁）
@@ -126,6 +130,13 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
         redisTemplate.opsForValue().set(keyPrefix + TOKEN_SUFFIX + key, JsonUtils.toJson(token), ttl, TimeUnit.SECONDS);
     }
 
+    @Override
+    public boolean putIfOwner(String key, OAuth2AccessToken token, String lockKey, String owner) {
+        Long written = redisTemplate.execute(PUT_IF_OWNER, Arrays.asList(lockKey, keyPrefix + TOKEN_SUFFIX + key),
+                owner, Long.toString(Math.max(1L, token.getTtl())), JsonUtils.toJson(token));
+        return Long.valueOf(1L).equals(written);
+    }
+
     /** {@inheritDoc} */
     @Override
     public boolean remove(String key) {
@@ -152,7 +163,8 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
         String tokenKey = keyPrefix + TOKEN_SUFFIX + key;
         String expectedHash = expectedAccessToken == null ? "" : sha1Hex(expectedAccessToken);
         Long result = redisTemplate.execute(DELETE_IF_TOKEN_MATCHES,
-                Arrays.asList(tokenKey, evictionCooldownKey(key, tokenKey)), expectedHash,
+                Arrays.asList(tokenKey, RedisKeySlots.colocatedKey(keyPrefix, EVICTION_COOLDOWN_SUFFIX, key, tokenKey)),
+                expectedHash,
                 Long.toString(cooldownMillis));
         if (Long.valueOf(1L).equals(result)) {
             return EvictionResult.EVICTED;
@@ -164,45 +176,6 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
             return EvictionResult.NOT_REMOVED;
         }
         throw new IllegalStateException("Unexpected Redis token eviction result: " + result);
-    }
-
-    /** 保持现有令牌键名，并让冷却键与它落在同一个 Redis Cluster slot。 */
-    private String evictionCooldownKey(String key, String tokenKey) {
-        int open = tokenKey.indexOf('{');
-        int close = open < 0 ? -1 : tokenKey.indexOf('}', open + 1);
-        String tag;
-        if (close > open + 1) {
-            tag = tokenKey.substring(open + 1, close);
-        }
-        else if (tokenKey.indexOf('}') < 0) {
-            tag = tokenKey;
-        }
-        else {
-            tag = SlotTags.BY_SLOT[ClusterSlotHashUtil.calculateSlot(tokenKey.getBytes(StandardCharsets.UTF_8))];
-        }
-        if (open >= 0 && open < keyPrefix.length() && (close <= open + 1 || close >= keyPrefix.length())) {
-            return "{" + tag + "}:" + keyPrefix + EVICTION_COOLDOWN_SUFFIX + key;
-        }
-        return keyPrefix + EVICTION_COOLDOWN_SUFFIX + "{" + tag + "}:" + key;
-    }
-
-    /** 为无法直接用作 hash tag 的键，按 slot 选择一个只含数字的等价 tag。 */
-    private static final class SlotTags {
-        private static final String[] BY_SLOT = build();
-
-        private static String[] build() {
-            String[] tags = new String[16_384];
-            int remaining = tags.length;
-            for (int candidate = 0; remaining > 0; candidate++) {
-                String tag = Integer.toString(candidate);
-                int slot = ClusterSlotHashUtil.calculateSlot(tag);
-                if (tags[slot] == null) {
-                    tags[slot] = tag;
-                    remaining--;
-                }
-            }
-            return tags;
-        }
     }
 
     /** 仅当键里仍是本次读到的值时才删除；重复的清理逻辑集中在此。 */

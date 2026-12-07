@@ -9,7 +9,12 @@ import feign.RequestLine;
 import feign.Retryer;
 import feign.codec.ErrorDecoder;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
+import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
+import io.github.devoracode.feignauth.oauth2.OAuth2ClientMatcher;
+import io.github.devoracode.feignauth.oauth2.OAuth2TokenRequestClient;
+import io.github.devoracode.feignauth.oauth2.TokenFetcher;
+import io.github.devoracode.feignauth.oauth2.lock.RedisLockProvider;
 import io.github.devoracode.feignauth.oauth2.store.RedisTokenStore;
 import io.github.devoracode.feignauth.oauth2.store.SharedEvictionTokenStore.EvictionResult;
 import io.github.devoracode.feignauth.oauth2.store.TokenStore;
@@ -30,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -37,6 +43,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @EnabledIfSystemProperty(named = FeignRedisIntegrationTest.REDIS_PORT_PROPERTY, matches = ".+")
 class FeignRedisIntegrationTest {
@@ -263,12 +272,71 @@ class FeignRedisIntegrationTest {
 		return prefix + "eviction-cooldown:{" + prefix + "token:" + cacheKey + "}:" + cacheKey;
 	}
 
+	@Test
+	void expiredLeaseCannotPublishAfterAnotherInstanceRefreshes() {
+		int redisPort = Integer.parseInt(System.getProperty(REDIS_PORT_PROPERTY));
+		LettuceConnectionFactory factory = new LettuceConnectionFactory(
+				new RedisStandaloneConfiguration("127.0.0.1", redisPort));
+		factory.afterPropertiesSet();
+		StringRedisTemplate redis = new StringRedisTemplate(factory);
+		FeignAuthProperties properties = new FeignAuthProperties();
+		FeignAuthProperties.Redis config = properties.getCache().getRedis();
+		config.setKeyPrefix("feign-auth-it:" + UUID.randomUUID() + ":");
+		FeignAuthProperties.Service service = new FeignAuthProperties.Service();
+		FeignAuthProperties.Client client = new FeignAuthProperties.Client();
+		client.setId("client");
+		service.getAuth().setType("oauth2");
+		service.getAuth().setClients(Collections.singletonList(client));
+		properties.getServices().put("svc", service);
+		RedisTokenStore store = new RedisTokenStore(redis, config);
+		OAuth2TokenRequestClient slowClient = mock(OAuth2TokenRequestClient.class);
+		OAuth2TokenRequestClient fastClient = mock(OAuth2TokenRequestClient.class);
+		TokenFetcher slow = new TokenFetcher(properties, new OAuth2ClientMatcher(), slowClient, store,
+				new RedisLockProvider(redis, config));
+		TokenFetcher fast = new TokenFetcher(properties, new OAuth2ClientMatcher(), fastClient, store,
+				new RedisLockProvider(redis, config));
+		String cacheKey = "svc:client";
+		String lockKey = config.getKeyPrefix() + "lock:" + cacheKey;
+		try {
+			when(fastClient.requestToken("svc", service, client)).thenReturn(token("new-token"));
+			when(slowClient.requestToken("svc", service, client)).thenAnswer(invocation -> {
+				assertThat(redis.expire(lockKey, 0, TimeUnit.MILLISECONDS)).isTrue();
+				assertThat(fast.getToken("svc", "/")).isEqualTo("new-token");
+				return token("late-token");
+			}).thenAnswer(invocation -> {
+				assertThat(redis.expire(lockKey, 0, TimeUnit.MILLISECONDS)).isTrue();
+				return token("late-token");
+			});
+
+			assertThat(slow.getToken("svc", "/")).isEqualTo("new-token");
+			assertThat(store.get(cacheKey).getAccessToken()).isEqualTo("new-token");
+
+			store.remove(cacheKey);
+			assertThatThrownBy(() -> slow.getToken("svc", "/")).isInstanceOf(FeignAuthTokenException.class)
+					.hasMessageContaining("Token refresh lease expired");
+			assertThat(store.get(cacheKey)).isNull();
+		}
+		finally {
+			try {
+				store.remove(cacheKey);
+				redis.delete(lockKey);
+			}
+			finally {
+				factory.destroy();
+			}
+		}
+	}
+
 	private static void seedToken(TokenStore store, String cacheKey, String value) {
+		store.put(cacheKey, token(value));
+	}
+
+	private static OAuth2AccessToken token(String value) {
 		OAuth2AccessToken token = new OAuth2AccessToken();
 		token.setAccessToken(value);
 		token.setTtl(300L);
 		token.setExpireAt(System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(300));
-		store.put(cacheKey, token);
+		return token;
 	}
 
 	private static String describeRequest(HttpExchange exchange) {

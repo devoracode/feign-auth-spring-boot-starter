@@ -557,6 +557,8 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | Token 缓存 | `{key-prefix}token:{serviceName}:{clientId}` | `feign-auth:token:order-service:my-client` |
 | 分布式锁 | `{key-prefix}lock:{serviceName}:{clientId}` | `feign-auth:lock:order-service:my-client` |
 
+Redis Cluster 中，原锁键与 Token 键不同槽时，锁键改用 `lock-slot:` 命名空间与 Token 键同槽。此类集群升级时需统一切换实例版本，混合版本会各用一把锁。
+
 `key-prefix` 是这两个命名空间的**前缀**：`token:` 与 `lock:` 由实现自行拼接，前缀里再写一遍会叠成 `feign-auth:token:token:...`，且令牌键与锁键会落进同一个命名空间。
 
 存储与锁的实现细节见 [9.2](#92-缓存机制) 与 [9.3](#93-锁机制)。
@@ -1166,6 +1168,8 @@ feign-auth:
 1. 锁外读一次缓存（大多数请求走这里，命中即返回）；
 2. 未命中 → 获取锁 → 再读一次（避免并发重复取号）；
 3. 仍未命中 → 取号 → 写缓存。
+
+Redis 写回通过 Lua 原子校验锁 UUID。租约失效时回读已发布的 Token，缓存为空时本次取号失败。
 
 这保证同一 `{服务名}:{clientId}` 在单实例内最多一个线程真正取号（Redis 模式下多实例也互斥）。
 

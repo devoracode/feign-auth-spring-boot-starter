@@ -21,6 +21,12 @@ public interface TokenStore {
      */
     void put(String key, OAuth2AccessToken token);
 
+    /** 写入该租约取得的令牌。支持租约校验的存储在租约失效时返回 false。 */
+    default boolean putIfOwner(String key, OAuth2AccessToken token, String lockKey, String owner) {
+        put(key, token);
+        return true;
+    }
+
     /**
      * 移除指定键的缓存令牌，不比较具体的令牌值。
      * <p>例：{@code boolean removed = store.remove("orders:default")}。

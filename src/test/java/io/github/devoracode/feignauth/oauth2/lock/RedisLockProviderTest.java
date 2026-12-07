@@ -5,9 +5,12 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.feign.LogCaptures;
+import io.lettuce.core.cluster.SlotHash;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.data.redis.connection.RedisClusterConnection;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -50,6 +53,22 @@ class RedisLockProviderTest {
 		assertThat(this.provider.execute("svc:client", () -> "token")).isEqualTo("token");
 		verify(this.valueOperations).setIfAbsent(eq("feign-auth:lock:svc:client"), anyString(),
 				eq(30L), eq(TimeUnit.SECONDS));
+	}
+
+	@Test
+	void clusterLockSharesTheTokenSlotAndPassesItsOwnerToTheCallback() {
+		when(this.redisTemplate.execute(any(RedisCallback.class))).thenAnswer(invocation -> {
+			RedisCallback<?> callback = invocation.getArgument(0);
+			return callback.doInRedis(mock(RedisClusterConnection.class));
+		});
+		when(this.redisTemplate.opsForValue()).thenReturn(this.valueOperations);
+		when(this.valueOperations.setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class))).thenReturn(true);
+
+		this.provider.executeWithOwner("svc:client", (lockKey, owner) -> {
+			assertThat(SlotHash.getSlot(lockKey)).isEqualTo(SlotHash.getSlot("feign-auth:token:svc:client"));
+			verify(this.valueOperations).setIfAbsent(lockKey, owner, 30L, TimeUnit.SECONDS);
+			return null;
+		});
 	}
 
 	@ParameterizedTest
