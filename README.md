@@ -1745,25 +1745,150 @@ feign-auth:
 
 ### 11.4 定制
 
-**替换缓存实现**（自定义 `TokenStore` + `LockProvider`）：
+#### 11.4.1 自定义锁与 Token 缓存
+
+业务系统可以分别注册 `LockProvider` 和 `TokenStore` Bean。Starter 按接口类型让位，`TokenFetcher` 会使用容器中的实现。只提供其中一个 Bean 时，另一个仍按 `feign-auth.cache.provider` 装配。若要保留内置 Redis Token 缓存并替换锁，设置 `feign-auth.cache.provider: redis` 并提供 Spring Data Redis 的 `RedisConnectionFactory`。两者均由业务系统提供时，Starter 无需 `RedisConnectionFactory`。
+
+下面的两个配置类均放在业务应用中，并通过组件扫描或 `@Import` 注册。Redisson 依赖由业务应用引入，`RedissonClient` Bean 也由业务应用提供。同一应用的各实例使用相同的锁名前缀和缓存名称，按应用与环境划分命名空间。从内置 Redis 锁迁移时，应统一切换所有共享该 Token 缓存的实例，混合部署会使用两套锁键。
+
+**用 Redisson `RLock` 实现 `LockProvider`**
 
 ```java
-@Configuration
-public class AuthStorageConfig {
+import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
+import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
+import io.github.devoracode.feignauth.oauth2.lock.LockProvider;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+import java.util.concurrent.Callable;
+import java.util.concurrent.TimeUnit;
+
+@Configuration(proxyBeanMethods = false)
+public class RedissonAuthLockConfiguration {
+
+    private static final Logger LOG = LoggerFactory.getLogger(RedissonAuthLockConfiguration.class);
 
     @Bean
-    public TokenStore tokenStore() {
-        return new MySharedTokenStore();       // 例如公司统一缓存中间件
-    }
-
-    @Bean
-    public LockProvider lockProvider() {
-        return new MyLockProvider();
+    public LockProvider feignAuthLockProvider(RedissonClient redisson) {
+        return new LockProvider() {
+            @Override
+            public <T> T execute(String key, Callable<T> action) {
+                RLock lock = redisson.getLock("orders:prod:feign-auth:redisson-lock:" + key);
+                boolean acquired = false;
+                try {
+                    acquired = lock.tryLock(10, TimeUnit.SECONDS);
+                    if (!acquired) {
+                        throw new FeignAuthTokenException("Failed to acquire lock for key: " + key);
+                    }
+                    return action.call();
+                }
+                catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new FeignAuthTokenException("Token refresh interrupted for key: " + key, ex);
+                }
+                catch (FeignAuthConfigurationException | FeignAuthTokenException ex) {
+                    throw ex;
+                }
+                catch (Exception ex) {
+                    throw new FeignAuthTokenException("Token refresh failed for key: " + key, ex);
+                }
+                finally {
+                    if (acquired) {
+                        try {
+                            lock.unlock();
+                        }
+                        catch (RuntimeException ex) {
+                            LOG.warn("FeignAuth lock release failed for key '{}' ({})",
+                                    key, ex.getClass().getSimpleName());
+                        }
+                    }
+                }
+            }
+        };
     }
 }
 ```
 
-两个 Bean 同时提供时，`cache.provider=redis` 也不再需要 `RedisConnectionFactory`。
+示例用 `tryLock(waitTime, unit)` 配置取锁等待时间，由 Redisson watchdog 续期。执行回调和释放锁发生在同一线程。这段实现继承 `executeWithOwner` 的默认行为，`TokenFetcher` 会调用 `TokenStore.put`，因此与内置 Redis 缓存搭配时，写回缺少内置 Redis 锁 UUID 的原子校验。若业务要求拒绝旧持有者写回，由配套的锁实现通过 `executeWithOwner` 传递所有权或版本标识，存储实现通过 `putIfOwner` 在共享后端原子校验并写入。 [Redisson 锁文档](https://redisson.pro/docs/data-and-services/locks-and-synchronizers/)
+
+**用业务已有的 Redisson `RMapCache` 实现 `TokenStore`**
+
+需要自行管理共享缓存时，可注册下面的 Bean。它按条目设置 TTL，清理过期或非法值时按读到的 JSON 比对后删除，401 驱逐也会比对请求实际使用过的 Token。业务系统使用其他共享存储时可以实现同一接口。
+
+```java
+import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
+import io.github.devoracode.feignauth.oauth2.store.TokenStore;
+import io.github.devoracode.feignauth.support.JsonUtils;
+import org.redisson.api.RMapCache;
+import org.redisson.api.RedissonClient;
+import org.redisson.client.codec.StringCodec;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+import java.util.concurrent.TimeUnit;
+
+@Configuration(proxyBeanMethods = false)
+public class RedissonAuthStoreConfiguration {
+
+    @Bean
+    public TokenStore feignAuthTokenStore(RedissonClient redisson) {
+        RMapCache<String, String> cache = redisson.getMapCache(
+                "orders:prod:feign-auth:tokens", StringCodec.INSTANCE);
+        return new TokenStore() {
+            @Override
+            public OAuth2AccessToken get(String key) {
+                String value = cache.get(key);
+                OAuth2AccessToken token = readToken(value);
+                if (token != null && !token.isExpired()) {
+                    return token;
+                }
+                if (value != null) {
+                    cache.remove(key, value);
+                }
+                return null;
+            }
+
+            @Override
+            public void put(String key, OAuth2AccessToken token) {
+                cache.fastPut(key, JsonUtils.toJson(token), Math.max(1L, token.getTtl()), TimeUnit.SECONDS);
+            }
+
+            @Override
+            public boolean remove(String key) {
+                return cache.fastRemove(key) > 0;
+            }
+
+            @Override
+            public boolean remove(String key, String expectedAccessToken) {
+                if (expectedAccessToken == null) {
+                    return remove(key);
+                }
+                String value = cache.get(key);
+                OAuth2AccessToken token = readToken(value);
+                return token != null && expectedAccessToken.equals(token.getAccessToken())
+                        && cache.remove(key, value);
+            }
+
+            private OAuth2AccessToken readToken(String value) {
+                try {
+                    return JsonUtils.fromJson(value, OAuth2AccessToken.class);
+                }
+                catch (IllegalArgumentException ex) {
+                    return null;
+                }
+            }
+        };
+    }
+}
+```
+
+这个 `TokenStore` 示例的驱逐冷却由 `TokenFetcher` 在各实例内维护。需要跨实例共享驱逐冷却时，提供实现了 `SharedEvictionTokenStore` 的存储，在共享后端协调按值删除和冷却。
+
+示例中的 `RLock` 和 `RMapCache` 内部会执行 Lua，适用于允许脚本的 Redis。`feign-auth.cache.redis.mode` 只选择 Starter 内置实现，业务 Bean 按自身的 Redis 客户端配置运行。
 
 **完全接管取号**：
 
@@ -1796,7 +1921,7 @@ public TokenFetcher tokenFetcher(FeignAuthProperties properties,
 
 **自定义鉴权路由**：内置 `ServiceMatcher` 将服务内路径传给 `TokenFetcher` 和 `OAuth2ClientMatcher`。自定义 `ServiceMatcher` 可在构造 `ResolvedService` 时传入第三个参数指定该路径；沿用两参数构造方法时仍使用完整请求路径。
 
-**替换 `TokenStore` 与 `LockProvider` 时建议两者一起替换**：只替换其一时，另一侧仍按 `cache.provider` 装配，`provider: redis` 下仍需要 `RedisConnectionFactory`。
+`TokenStore` 与 `LockProvider` 可以分别替换。装配规则、Redisson 示例及自定义实现如何保留原子写回和共享驱逐冷却，见 [11.4.1](#1141-自定义锁与-token-缓存)。
 
 **替换取号 HTTP 客户端**（该类不是接口，需要继承并覆写 `requestToken`）：
 
