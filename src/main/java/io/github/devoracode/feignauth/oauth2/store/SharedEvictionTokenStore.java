@@ -1,6 +1,6 @@
 package io.github.devoracode.feignauth.oauth2.store;
 
-/** 能在共享存储中原子驱逐令牌并设置冷却的存储实现。 */
+/** 在共享存储中协调令牌驱逐与冷却的存储实现。 */
 public interface SharedEvictionTokenStore extends TokenStore {
 
     enum EvictionResult {
@@ -10,7 +10,7 @@ public interface SharedEvictionTokenStore extends TokenStore {
     }
 
     /**
-     * 在冷却期外按值驱逐令牌，实际移除条目才开始冷却。
+     * 在冷却期外按值尝试驱逐令牌。冷却标记与删除的原子性由实现决定。
      * @param key 缓存逻辑键
      * @param expectedAccessToken 本次请求实际使用的令牌，{@code null} 表示显式无条件驱逐
      * @param cooldownMillis 冷却时间，必须大于零

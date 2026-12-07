@@ -165,6 +165,12 @@
       "defaultValue": "local"
     },
     {
+      "name": "feign-auth.cache.redis.mode",
+      "type": "java.lang.String",
+      "description": "Redis implementation: lua or commands. The commands mode requires no scripting or transactions, and separates conditional checks from some writes.",
+      "defaultValue": "lua"
+    },
+    {
       "name": "feign-auth.cache.redis.key-prefix",
       "type": "java.lang.String",
       "description": "Redis key prefix used for both token cache and distributed lock keys. Token keys will be formatted as {prefix}token:{key}, lock keys as {prefix}lock:{key}.",

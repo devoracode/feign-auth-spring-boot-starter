@@ -6,8 +6,13 @@ import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.OAuth2TokenRequestClient;
 import io.github.devoracode.feignauth.oauth2.OAuth2TokenResponseParser;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
+import io.github.devoracode.feignauth.oauth2.lock.LockProvider;
+import io.github.devoracode.feignauth.oauth2.lock.RedisLockProvider;
+import io.github.devoracode.feignauth.oauth2.store.RedisTokenStore;
+import io.github.devoracode.feignauth.oauth2.store.TokenStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
 
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -81,14 +86,22 @@ class FeignAuthAutoConfigurationTest {
 	@Test
 	void redisProviderWorksViaConnectionFactoryWithoutAnyUserTemplates() {
 		this.runner.withPropertyValues("feign-auth.cache.provider=redis")
-				.withBean(org.springframework.data.redis.connection.RedisConnectionFactory.class,
-						() -> org.mockito.Mockito.mock(org.springframework.data.redis.connection.RedisConnectionFactory.class))
+				.withBean(RedisConnectionFactory.class, () -> mock(RedisConnectionFactory.class))
 				.run(context -> {
-					assertThat(context).hasSingleBean(
-							io.github.devoracode.feignauth.oauth2.store.RedisTokenStore.class);
-					assertThat(context).hasSingleBean(
-							io.github.devoracode.feignauth.oauth2.lock.RedisLockProvider.class);
-					assertThat(context).hasSingleBean(io.github.devoracode.feignauth.oauth2.TokenFetcher.class);
+					assertThat(context.getBean(TokenStore.class)).isExactlyInstanceOf(RedisTokenStore.class);
+					assertThat(context.getBean(LockProvider.class)).isExactlyInstanceOf(RedisLockProvider.class);
+					assertThat(context).hasSingleBean(TokenFetcher.class);
+				});
+	}
+
+	@Test
+	void invalidRedisModeFailsStartupNamingTheKey() {
+		this.runner.withPropertyValues("feign-auth.cache.provider=redis", "feign-auth.cache.redis.mode=unknown")
+				.withBean(RedisConnectionFactory.class, () -> mock(RedisConnectionFactory.class))
+				.run(context -> {
+					assertThat(context).hasFailed();
+					assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(FeignAuthConfigurationException.class)
+							.hasStackTraceContaining("feign-auth.cache.redis.mode=unknown");
 				});
 	}
 

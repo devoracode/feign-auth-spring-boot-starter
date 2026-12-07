@@ -374,6 +374,7 @@ feign-auth:                          # 根键，顶格
   cache:                             # 全局
     provider: local
     redis:
+      mode: lua
       key-prefix: "feign-auth:"
       lock-max-retries: 60
       lock-ttl-seconds: 30
@@ -543,6 +544,7 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | 配置键 | 类型 | 默认值 | 含义 |
 |---|---|---|---|
 | `provider` | String | `local` | 缓存与锁的实现：`local` 或 `redis`（忽略大小写） |
+| `redis.mode` | String | `lua` | 同时选择 Redis 锁和 Token 缓存实现。可选 `lua` 或 `commands`，忽略大小写 |
 | `redis.key-prefix` | String | `feign-auth:` | Redis 键前缀（命名空间）；不能为 `null`。实现会自行拼 `token:` 与 `lock:`，前缀里不要重复这两个后缀 |
 | `redis.lock-max-retries` | int | `60` | 获取 Redis 锁失败后的最大重试次数；`0` 表示只尝试一次 |
 | `redis.lock-ttl-seconds` | long | `30` | 成功获取 Redis 锁后的租期，单位为秒；必须大于 `0`。应不小于三个 HTTP 超时之和（取号的最坏耗时），否则启动时告警 |
@@ -558,6 +560,26 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | 分布式锁 | `{key-prefix}lock:{serviceName}:{clientId}` | `feign-auth:lock:order-service:my-client` |
 
 Redis Cluster 中，原锁键与 Token 键不同槽时，锁键改用 `lock-slot:` 命名空间与 Token 键同槽。此类集群升级时需统一切换实例版本，混合版本会各用一把锁。
+
+#### Redis 无 Lua 模式
+
+Redis 服务禁用脚本和事务时，可以显式启用普通命令实现。
+
+```yaml
+feign-auth:
+  cache:
+    provider: redis
+    redis:
+      mode: commands
+```
+
+`lua` 模式原子完成持有者校验与写入、比对解锁、比对清理和驱逐冷却。`commands` 模式使用 `GET`、`SET`、`EXISTS` 和 `DEL`，同一应用的各实例应统一模式。
+
+**`commands` 模式的并发风险**
+
+- 解锁、坏值清理和条件驱逐会先读后删。若锁或 Token 在两条命令之间换了值，旧请求可能误删新值，导致重复取号。
+- 刷新写回先检查锁 UUID，再用带 TTL 的 `SET NX` 写 Token。已有缓存值会被保留，但若检查后租约过期且缓存仍为空，迟到的取号结果仍可能抢先写入。
+- 驱逐先用 `SET NX` 写入共享冷却标记，再复查并删除。后续删除未完成或 Token 已更新时，冷却标记仍会保留到 TTL 到期，本次驱逐也可能失败。
 
 `key-prefix` 是这两个命名空间的**前缀**：`token:` 与 `lock:` 由实现自行拼接，前缀里再写一遍会叠成 `feign-auth:token:token:...`，且令牌键与锁键会落进同一个命名空间。
 
@@ -592,6 +614,7 @@ Redis Cluster 中，原锁键与 Token 键不同槽时，锁键改用 `lock-slot
 | `feign-auth.http.max-total` | > 0 |
 | `feign-auth.http.default-max-per-route` | > 0 |
 | `feign-auth.cache.provider` | `local` / `redis`（忽略大小写） |
+| `feign-auth.cache.redis.mode` | `lua` / `commands`（忽略大小写）；仅 `provider=redis` 时校验 |
 | `feign-auth.cache.redis.lock-wait-timeout` | 非 null 且 ≥ 1ms；仅 `provider=redis` 时校验 |
 | `feign-auth.cache.redis.key-prefix` | 非 null；仅 `provider=redis` 时校验 |
 | `feign-auth.cache.redis.lock-max-retries` | ≥ 0；仅 `provider=redis` 时校验 |
@@ -609,7 +632,7 @@ Redis Cluster 中，原锁键与 Token 键不同槽时，锁键改用 `lock-slot
 
 > 多个路径使用同一套凭证时，可以把前缀合并到同一个 Client 的 `path-prefixes`。如果这些路径原本就能落到同一套默认凭证，可以只保留默认 Client。
 
-> `cache.redis.*` 四项只在 `provider=redis` 时校验。`local` 模式下这些配置不会被任何 Bean 读取，写错也不拦启动。
+> `cache.redis.*` 只在 `provider=redis` 时校验。`local` 模式下这些配置不会被任何 Bean 读取，写错也不拦启动。
 
 > `base-url` 是匹配的前提——匹配比较的是 authority（`scheme://host:port`），请求侧必然是带 scheme 与 host 的 http(s) 绝对地址，所以缺了它（或漏写 scheme、用了非 http(s)）这个服务项**永远匹配不到任何请求**。这类配置在启动期就按非法值拒绝，与 `cache.provider` 同一口径：否则使用方只会看到「no service config matched」这条与根因无关的消息。
 
@@ -1127,7 +1150,7 @@ feign-auth:
 - 容器内**没有** `RedisConnectionFactory` 时（依赖被排除、`RedisAutoConfiguration` 被 exclude 等），启动即抛 `FeignAuthConfigurationException` 并在信息里点名 `feign-auth.cache.provider=redis` 与两种修法（补 Redis 配置或改回 `local`），不再是一句看不出根因的 `NoSuchBeanDefinitionException: TokenStore`
 - 存储格式：键为纯 String（见 [5.7](#57-cache) 的 Key 格式表），值为**固定类型的 JSON**（只含 `accessToken` / `ttl` / `expireAt` 三个字段，不带任何类型元数据），由 starter 自建的 `StringRedisTemplate`（键值均为 `StringRedisSerializer`）读写，令牌 JSON 经内部 `JsonUtils`（固定配置的 `ObjectMapper`）序列化与反序列化，**不借用**容器中已有的 `RedisTemplate` / `StringRedisTemplate` Bean 及其序列化器，因此使用方或其他组件的序列化配置不会破坏令牌读写
 - 令牌条目不写 `@class` 之类的类型信息，读取时也**不以值里的类名决定实例化哪个类**：即使 Redis 被第三方写入（共享实例、弱口令、与其他业务共库等），恶意载荷也只会被拒绝并清理，不会被实例化；早期版本写入的带 `@class` 条目仍可正常读出，无需清缓存
-- 读取到已过期条目或无法反序列化的值（旧格式残留、人为改写、其他业务写入的 JSON 等）时，用 Lua 脚本「比对后删除」：仅当键里仍是刚读到的那个值（按 SHA-1 摘要比对）才 `DEL`，避免误删其他实例在 GET 与 DEL 之间写入的新令牌。坏值清理后由下次取号按当前格式重建；令牌明文不进入 Redis 命令日志。清理是惰性的，键的 Redis TTL 仍会兜底过期
+- 默认 `lua` 模式下，读取到已过期条目或无法反序列化的值时，通过 Lua 比对刚读到的值的 SHA-1 摘要后再删除，避免误删并发写入的新令牌。`commands` 模式分步比对和删除。清理是惰性的，键的 Redis TTL 仍会兜底过期
 - Redis 缓存值读取或解析失败时，Starter 的告警只记录缓存键、异常类型和处理方式。
 - 模板层读取失败时拿不到原始值做比对，只记 WARN 并返回未命中，不删除该键（避免退化成无条件 `DEL`）
 - 排障时可直接 `GET feign-auth:token:{serviceName}:{clientId}` 查看内容。注意该 JSON 内含**令牌明文**，Redis 实例需按敏感数据要求做访问控制与持久化策略
@@ -1140,7 +1163,7 @@ feign-auth:
 | Provider | 锁实现 | 说明 |
 |---|---|---|
 | `local` | 按 key 创建的公平锁（`ReentrantLock` + 引用计数回收） | 单实例内互斥，不同 key 之间无冲突 |
-| `redis` | Redis SETNX + Lua 脚本 | 分布式互斥，防止多实例重复请求 |
+| `redis` | `SET NX` 获取租约，按 `redis.mode` 选择解锁实现 | 多实例协调取号 |
 
 **本地锁特点：**
 
@@ -1156,7 +1179,7 @@ feign-auth:
 - 重试间隔从 50 毫秒指数退避到 400 毫秒**基准**，并叠加 ±25% 抖动（实际 300~500 毫秒），避免大量实例同时重试。抖动叠在基准封顶**之后**：先叠抖动再截断的话，基准一封顶间隔就退化成固定的 400 毫秒，多实例反而会在同一时刻重试
 - 等待总时长受 `lock-wait-timeout` 限制（默认 10 秒），与 `lock-max-retries` 谁先到达就按谁停止；仍未获取到锁则抛 `Failed to acquire lock for key: <key>`。同步 Redis 命令不能在执行中被业务线程取消；如果 `SET NX` 在截止时间后才返回，本次获取按超时处理，迟到成功取得的锁会先按 UUID 原子释放，业务回调不会执行
 - 取锁阶段的 Redis 故障同样收敛为 `Failed to acquire lock for key: <key>`（`cause` 保留原始异常）：锁根本没拿到，不能报成「锁内执行失败」把排查方向带偏
-- 解锁采用 Lua 脚本原子操作（比对持有者标识后再 `DEL`），避免并发竞态、不会误删他人的锁
+- 默认 `lua` 模式下，解锁在 Lua 脚本内比对持有者标识后再 `DEL`。无脚本部署可选 [`commands` 模式](#redis-无-lua-模式)
 - 仅在成功获取锁后执行解锁；解锁失败只记 WARN，锁会随 TTL 过期
 - 取号回调耗时超过锁租期时记录 WARN：此时锁可能已被其他实例获得，存在重复取号风险；请保证 token endpoint 总耗时小于 `lock-ttl-seconds`。回调抛异常时同样会记（WARN 在 finally 中判定）
 - **启动期**也会检查租期与超时的关系：取号的最坏耗时是三个 HTTP 超时之和（等连接池 + 建连 + 读响应，三段可以依次耗尽），租期短于它时打一条 WARN，点名 `lock-ttl-seconds` 与三个超时的实际值。只告警不拦启动——这属于「极端情况下可能重复取号」，配置本身仍能工作
@@ -1169,7 +1192,7 @@ feign-auth:
 2. 未命中 → 获取锁 → 再读一次（避免并发重复取号）；
 3. 仍未命中 → 取号 → 写缓存。
 
-Redis 写回通过 Lua 原子校验锁 UUID。租约失效时回读已发布的 Token，缓存为空时本次取号失败。
+默认 `lua` 模式下，Redis 写回通过 Lua 原子校验锁 UUID。租约比对失败时回读已发布的 Token，缓存为空时本次取号失败。
 
 这保证同一 `{服务名}:{clientId}` 在单实例内最多一个线程真正取号（Redis 模式下多实例也互斥）。
 
@@ -1220,8 +1243,8 @@ auth:
 
 同一 `{服务名}:{clientId}` 的驱逐有 **30 秒冷却**（**常量**，硬编码）：
 
-- Redis 模式共享冷却状态。Lua 脚本在一次操作中检查冷却、比对令牌、驱逐并设置冷却 TTL。进程内模式使用单调时钟计量冷却，自建存储可实现 `SharedEvictionTokenStore` 提供跨实例同等语义。
-- 冷却自「确实删掉了缓存令牌」起算；缓存早已被自身 TTL 淘汰干净、本次什么都没删的空转**不**写入冷却时间戳（否则会把随后真正能删掉的令牌一并锁死 30 秒）；「已被别人刷新」的驱逐同样不写入冷却——缓存里那个新令牌仍可能有效。
+- Redis 模式共享冷却状态。默认 `lua` 模式在一次操作中检查冷却、比对令牌、驱逐并设置冷却 TTL。进程内模式使用单调时钟计量冷却，自建存储可实现 `SharedEvictionTokenStore` 提供跨实例冷却。
+- 本地及 Redis `lua` 模式的冷却从实际驱逐时起算。缓存已空或已被别人刷新时无需记录冷却。Redis `commands` 模式的冷却从成功写入共享标记时起算。
 - 冷却期内的重复过期响应不再清缓存、不再重放，直接抛 `FeignAuthTokenException`。
 - 目的：远端持续 401 时不形成「401 → 刷新 → 401」风暴轰击 IdP。
 - 冷却期内的 WARN：`FeignAuth [oauth2] eviction suppressed by cooldown: service='...', clientId='...'`。
@@ -2027,6 +2050,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 |---|---|
 | `feign-auth.fail-on-no-match` | `true` |
 | `feign-auth.cache.provider` | `local` |
+| `feign-auth.cache.redis.mode` | `lua` |
 | `feign-auth.cache.redis.key-prefix` | `feign-auth:` |
 | `feign-auth.cache.redis.lock-wait-timeout` | `10s` |
 | `feign-auth.cache.redis.lock-max-retries` | `60` |

@@ -31,7 +31,7 @@ public class RedisLockProvider implements LockProvider {
     private static final String UNLOCK_SCRIPT =
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
-    private final StringRedisTemplate redisTemplate;
+    protected final StringRedisTemplate redisTemplate;
     private final String keyPrefix;
     private final int maxRetries;
     private final long lockTtlSeconds;
@@ -179,7 +179,7 @@ public class RedisLockProvider implements LockProvider {
     }
 
     /** 原子比对持有者后删除锁，避免旧持有者释放后来者的锁。 */
-    private void unlock(String lockKey, String requestId) {
+    protected void unlock(String lockKey, String requestId) {
         redisTemplate.execute(unlockScript, Collections.singletonList(lockKey), requestId);
     }
 

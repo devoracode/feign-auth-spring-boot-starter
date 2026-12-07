@@ -14,7 +14,10 @@ import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
 import io.github.devoracode.feignauth.oauth2.OAuth2ClientMatcher;
 import io.github.devoracode.feignauth.oauth2.OAuth2TokenRequestClient;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
+import io.github.devoracode.feignauth.oauth2.lock.LockProvider;
+import io.github.devoracode.feignauth.oauth2.lock.RedisCommandLockProvider;
 import io.github.devoracode.feignauth.oauth2.lock.RedisLockProvider;
+import io.github.devoracode.feignauth.oauth2.store.RedisCommandTokenStore;
 import io.github.devoracode.feignauth.oauth2.store.RedisTokenStore;
 import io.github.devoracode.feignauth.oauth2.store.SharedEvictionTokenStore.EvictionResult;
 import io.github.devoracode.feignauth.oauth2.store.TokenStore;
@@ -62,6 +65,15 @@ class FeignRedisIntegrationTest {
 
 	@Test
 	void refreshesOnlyTheRoutedTokenThroughFeignAndRedis() throws IOException {
+		verifyFeignRefresh("lua");
+	}
+
+	@Test
+	void commandsModeRefreshesTokenAndCleansCacheThroughFeignAndRedis() throws IOException {
+		verifyFeignRefresh("commands");
+	}
+
+	private void verifyFeignRefresh(String redisMode) throws IOException {
 		int redisPort = Integer.parseInt(System.getProperty(REDIS_PORT_PROPERTY));
 		String redisPrefix = "feign-auth-it:" + UUID.randomUUID() + ":";
 		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -75,6 +87,7 @@ class FeignRedisIntegrationTest {
 							LettuceClientConfiguration.builder().commandTimeout(Duration.ofSeconds(5)).build()))
 					.withPropertyValues(
 							"feign-auth.cache.provider=redis",
+							"feign-auth.cache.redis.mode=" + redisMode,
 							"feign-auth.cache.redis.key-prefix=" + redisPrefix,
 							"feign-auth.http.socket-timeout=5s",
 							"feign-auth.services.catalog.base-url=" + baseUrl,
@@ -141,6 +154,21 @@ class FeignRedisIntegrationTest {
 			assertThat(store.get(ORDERS_CACHE_KEY)).extracting(OAuth2AccessToken::getAccessToken).isEqualTo(FRESH_TOKEN);
 			assertThat(store.get(FALLBACK_CACHE_KEY)).extracting(OAuth2AccessToken::getAccessToken).isEqualTo(FALLBACK_TOKEN);
 			assertThat(redis.getExpire(ordersTokenKey, TimeUnit.SECONDS)).isBetween(480L, 540L);
+			if (context.getBean(FeignAuthProperties.class).getCache().getRedis().usesCommands()) {
+				assertThat(context.getBean(LockProvider.class)).isExactlyInstanceOf(RedisCommandLockProvider.class);
+				assertThat(store).isExactlyInstanceOf(RedisCommandTokenStore.class);
+				RedisCommandTokenStore commandStore = (RedisCommandTokenStore) store;
+				assertThat(commandStore.evict(ORDERS_CACHE_KEY, FRESH_TOKEN, 30_000L))
+						.isEqualTo(EvictionResult.SUPPRESSED);
+				redis.opsForValue().set(ordersLockKey, "test-owner", 30, TimeUnit.SECONDS);
+				assertThat(store.putIfOwner(ORDERS_CACHE_KEY, token("other-token"), ordersLockKey, "test-owner"))
+						.isFalse();
+				assertThat(store.remove(ORDERS_CACHE_KEY, "other-token")).isFalse();
+				assertThat(store.remove(ORDERS_CACHE_KEY, FRESH_TOKEN)).isTrue();
+				redis.opsForValue().set(ordersTokenKey, "not json", 30, TimeUnit.SECONDS);
+				assertThat(store.get(ORDERS_CACHE_KEY)).isNull();
+				assertThat(redis.hasKey(ordersTokenKey)).isFalse();
+			}
 		}
 		finally {
 			redis.delete(Arrays.asList(ordersTokenKey, fallbackTokenKey, ordersLockKey,

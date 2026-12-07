@@ -83,7 +83,7 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
      */
     @Override
     public OAuth2AccessToken get(String key) {
-        String fullKey = keyPrefix + TOKEN_SUFFIX + key;
+        String fullKey = tokenKey(key);
         String value;
         try {
             value = redisTemplate.opsForValue().get(fullKey);
@@ -127,12 +127,12 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
     public void put(String key, OAuth2AccessToken token) {
         // SETEX 拒绝 ttl <= 0，因此回退到最短的合法过期时间
         long ttl = Math.max(1L, token.getTtl());
-        redisTemplate.opsForValue().set(keyPrefix + TOKEN_SUFFIX + key, JsonUtils.toJson(token), ttl, TimeUnit.SECONDS);
+        redisTemplate.opsForValue().set(tokenKey(key), JsonUtils.toJson(token), ttl, TimeUnit.SECONDS);
     }
 
     @Override
     public boolean putIfOwner(String key, OAuth2AccessToken token, String lockKey, String owner) {
-        Long written = redisTemplate.execute(PUT_IF_OWNER, Arrays.asList(lockKey, keyPrefix + TOKEN_SUFFIX + key),
+        Long written = redisTemplate.execute(PUT_IF_OWNER, Arrays.asList(lockKey, tokenKey(key)),
                 owner, Long.toString(Math.max(1L, token.getTtl())), JsonUtils.toJson(token));
         return Long.valueOf(1L).equals(written);
     }
@@ -141,7 +141,7 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
     @Override
     public boolean remove(String key) {
         // 与 RedisLockProvider 一致的兜底：模板由使用方注入，Boolean 结果可能为 null，拆箱前挡掉
-        return Boolean.TRUE.equals(redisTemplate.delete(keyPrefix + TOKEN_SUFFIX + key));
+        return Boolean.TRUE.equals(redisTemplate.delete(tokenKey(key)));
     }
 
     /**
@@ -154,16 +154,16 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
             return remove(key);
         }
         Long deleted = redisTemplate.execute(DELETE_IF_TOKEN_MATCHES,
-                Collections.singletonList(keyPrefix + TOKEN_SUFFIX + key), sha1Hex(expectedAccessToken));
+                Collections.singletonList(tokenKey(key)), sha1Hex(expectedAccessToken));
         return Long.valueOf(1L).equals(deleted);
     }
 
     @Override
     public EvictionResult evict(String key, String expectedAccessToken, long cooldownMillis) {
-        String tokenKey = keyPrefix + TOKEN_SUFFIX + key;
+        String tokenKey = tokenKey(key);
         String expectedHash = expectedAccessToken == null ? "" : sha1Hex(expectedAccessToken);
         Long result = redisTemplate.execute(DELETE_IF_TOKEN_MATCHES,
-                Arrays.asList(tokenKey, RedisKeySlots.colocatedKey(keyPrefix, EVICTION_COOLDOWN_SUFFIX, key, tokenKey)),
+                Arrays.asList(tokenKey, cooldownKey(key, tokenKey)),
                 expectedHash,
                 Long.toString(cooldownMillis));
         if (Long.valueOf(1L).equals(result)) {
@@ -178,9 +178,18 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
         throw new IllegalStateException("Unexpected Redis token eviction result: " + result);
     }
 
-    /** 仅当键里仍是本次读到的值时才删除；重复的清理逻辑集中在此。 */
-    private void deleteIfUnchanged(String fullKey, String value) {
-        redisTemplate.execute(DELETE_IF_UNCHANGED, Collections.singletonList(fullKey), sha1Hex(value));
+    final String tokenKey(String key) {
+        return keyPrefix + TOKEN_SUFFIX + key;
+    }
+
+    final String cooldownKey(String key, String tokenKey) {
+        return RedisKeySlots.colocatedKey(keyPrefix, EVICTION_COOLDOWN_SUFFIX, key, tokenKey);
+    }
+
+    /** 仅当键里仍是本次读到的值时才删除。 */
+    boolean deleteIfUnchanged(String fullKey, String value) {
+        return Long.valueOf(1L).equals(redisTemplate.execute(DELETE_IF_UNCHANGED,
+                Collections.singletonList(fullKey), sha1Hex(value)));
     }
 
     /** SHA-1 十六进制摘要；期望值不进 Redis 命令日志，故不直接传令牌明文。 */

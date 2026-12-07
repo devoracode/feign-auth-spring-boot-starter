@@ -11,8 +11,10 @@ import io.github.devoracode.feignauth.oauth2.OAuth2TokenResponseParser;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import io.github.devoracode.feignauth.oauth2.lock.LocalLockProvider;
 import io.github.devoracode.feignauth.oauth2.lock.LockProvider;
+import io.github.devoracode.feignauth.oauth2.lock.RedisCommandLockProvider;
 import io.github.devoracode.feignauth.oauth2.lock.RedisLockProvider;
 import io.github.devoracode.feignauth.oauth2.store.LocalTokenStore;
+import io.github.devoracode.feignauth.oauth2.store.RedisCommandTokenStore;
 import io.github.devoracode.feignauth.oauth2.store.RedisTokenStore;
 import io.github.devoracode.feignauth.oauth2.store.TokenStore;
 import org.springframework.beans.factory.ObjectProvider;
@@ -135,7 +137,9 @@ public class FeignAuthAutoConfiguration {
         @ConditionalOnProperty(prefix = "feign-auth.cache", name = "provider", havingValue = "redis")
         public TokenStore redisTokenStore(RedisConnectionFactory redisConnectionFactory,
                                           FeignAuthProperties properties) {
-            return new RedisTokenStore(redisConnectionFactory, properties.getCache().getRedis());
+            FeignAuthProperties.Redis redis = properties.getCache().getRedis();
+            return redis.usesCommands() ? new RedisCommandTokenStore(redisConnectionFactory, redis)
+                    : new RedisTokenStore(redisConnectionFactory, redis);
         }
 
         /**
@@ -152,8 +156,10 @@ public class FeignAuthAutoConfiguration {
         public LockProvider redisLockProvider(RedisConnectionFactory redisConnectionFactory,
                                               FeignAuthProperties properties) {
             // 自建 StringRedisTemplate：不依赖容器里是否存在同名/同类型 Bean
-            return new RedisLockProvider(new StringRedisTemplate(redisConnectionFactory),
-                properties.getCache().getRedis());
+            FeignAuthProperties.Redis redis = properties.getCache().getRedis();
+            StringRedisTemplate template = new StringRedisTemplate(redisConnectionFactory);
+            return redis.usesCommands() ? new RedisCommandLockProvider(template, redis)
+                    : new RedisLockProvider(template, redis);
         }
 
     }

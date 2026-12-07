@@ -80,6 +80,9 @@ public class FeignAuthProperties implements InitializingBean {
      * 写错也不该拦住启动，否则使用方得为一段未启用的配置维持正确值。
      */
     private static void validateRedis(Redis redis) {
+        if (!"lua".equalsIgnoreCase(redis.getMode()) && !redis.usesCommands()) {
+            throw invalid("feign-auth.cache.redis.mode", redis.getMode(), "must be either 'lua' or 'commands'");
+        }
         if (redis.getKeyPrefix() == null) {
             throw invalid("feign-auth.cache.redis.key-prefix", null, "must not be null");
         }
@@ -375,6 +378,14 @@ public class FeignAuthProperties implements InitializingBean {
     @Getter
     @Setter
     public static class Redis {
+
+        /** Redis 缓存与锁的实现，可设为 {@code lua} 或 {@code commands}。 */
+        private String mode = "lua";
+
+        /** 是否使用普通 Redis 命令。 */
+        public boolean usesCommands() {
+            return "commands".equalsIgnoreCase(this.mode);
+        }
 
         /** 令牌键与锁键共用的前缀。例：{@code redis.setKeyPrefix("orders:auth:"); redis.getKeyPrefix();}。 */
         private String keyPrefix = "feign-auth:";
