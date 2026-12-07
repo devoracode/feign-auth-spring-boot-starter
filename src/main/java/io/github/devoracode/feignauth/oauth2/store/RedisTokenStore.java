@@ -4,6 +4,7 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
 import io.github.devoracode.feignauth.support.JsonUtils;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.connection.ClusterSlotHashUtil;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -12,6 +13,7 @@ import org.springframework.data.redis.serializer.SerializationException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
@@ -23,9 +25,11 @@ import java.util.concurrent.TimeUnit;
  * 特定泛型/序列化器的 RedisTemplate Bean，避免泛型不兼容导致的启动失败与外部序列化器破坏读写。
  */
 @Slf4j
-public class RedisTokenStore implements TokenStore {
+public class RedisTokenStore implements SharedEvictionTokenStore {
 
     private static final String TOKEN_SUFFIX = "token:";
+
+    private static final String EVICTION_COOLDOWN_SUFFIX = "eviction-cooldown:";
 
     // 与读到的值原子比对后才删除：GET 与 DEL 之间别的实例可能已写入新令牌，无条件 DEL 会误删它。
     // 期望值只传 SHA-1 摘要，令牌明文不进 Redis 命令日志（口径同 RedisLockProvider 的比对解锁）
@@ -37,12 +41,17 @@ public class RedisTokenStore implements TokenStore {
     // 按 accessToken 比对后删除：迟到的 401 只应删掉它真正用过的那个令牌。
     // 值仍是固定类型的 JSON（兼容早期带 @class 的条目），比对的是 accessToken 字段的 SHA-1
     private static final DefaultRedisScript<Long> DELETE_IF_TOKEN_MATCHES = new DefaultRedisScript<>(
-            "local v = redis.call('get', KEYS[1]) "
+            "local cooldown = KEYS[2] "
+            + "if cooldown and redis.call('exists', cooldown) == 1 then return 2 end "
+            + "local v = redis.call('get', KEYS[1]) "
             + "if not v then return 0 end "
-            + "local ok, t = pcall(cjson.decode, v) "
-            + "if not ok or type(t) ~= 'table' or type(t.accessToken) ~= 'string' then return 0 end "
-            + "if redis.sha1hex(t.accessToken) == ARGV[1] then return redis.call('del', KEYS[1]) end "
-            + "return 0",
+            + "if ARGV[1] ~= '' then "
+            + "  local ok, t = pcall(cjson.decode, v) "
+            + "  if not ok or type(t) ~= 'table' or type(t.accessToken) ~= 'string' "
+            + "      or redis.sha1hex(t.accessToken) ~= ARGV[1] then return 0 end "
+            + "end "
+            + "if cooldown then redis.call('psetex', cooldown, ARGV[2], '1') end "
+            + "return redis.call('del', KEYS[1])",
             Long.class);
 
     private final StringRedisTemplate redisTemplate;
@@ -133,6 +142,64 @@ public class RedisTokenStore implements TokenStore {
         Long deleted = redisTemplate.execute(DELETE_IF_TOKEN_MATCHES,
                 Collections.singletonList(keyPrefix + TOKEN_SUFFIX + key), sha1Hex(expectedAccessToken));
         return Long.valueOf(1L).equals(deleted);
+    }
+
+    @Override
+    public EvictionResult evict(String key, String expectedAccessToken, long cooldownMillis) {
+        String tokenKey = keyPrefix + TOKEN_SUFFIX + key;
+        String expectedHash = expectedAccessToken == null ? "" : sha1Hex(expectedAccessToken);
+        Long result = redisTemplate.execute(DELETE_IF_TOKEN_MATCHES,
+                Arrays.asList(tokenKey, evictionCooldownKey(key, tokenKey)), expectedHash,
+                Long.toString(cooldownMillis));
+        if (Long.valueOf(1L).equals(result)) {
+            return EvictionResult.EVICTED;
+        }
+        if (Long.valueOf(2L).equals(result)) {
+            return EvictionResult.SUPPRESSED;
+        }
+        if (Long.valueOf(0L).equals(result)) {
+            return EvictionResult.NOT_REMOVED;
+        }
+        throw new IllegalStateException("Unexpected Redis token eviction result: " + result);
+    }
+
+    /** 保持现有令牌键名，并让冷却键与它落在同一个 Redis Cluster slot。 */
+    private String evictionCooldownKey(String key, String tokenKey) {
+        int open = tokenKey.indexOf('{');
+        int close = open < 0 ? -1 : tokenKey.indexOf('}', open + 1);
+        String tag;
+        if (close > open + 1) {
+            tag = tokenKey.substring(open + 1, close);
+        }
+        else if (tokenKey.indexOf('}') < 0) {
+            tag = tokenKey;
+        }
+        else {
+            tag = SlotTags.BY_SLOT[ClusterSlotHashUtil.calculateSlot(tokenKey.getBytes(StandardCharsets.UTF_8))];
+        }
+        if (open >= 0 && open < keyPrefix.length() && (close <= open + 1 || close >= keyPrefix.length())) {
+            return "{" + tag + "}:" + keyPrefix + EVICTION_COOLDOWN_SUFFIX + key;
+        }
+        return keyPrefix + EVICTION_COOLDOWN_SUFFIX + "{" + tag + "}:" + key;
+    }
+
+    /** 为无法直接用作 hash tag 的键，按 slot 选择一个只含数字的等价 tag。 */
+    private static final class SlotTags {
+        private static final String[] BY_SLOT = build();
+
+        private static String[] build() {
+            String[] tags = new String[16_384];
+            int remaining = tags.length;
+            for (int candidate = 0; remaining > 0; candidate++) {
+                String tag = Integer.toString(candidate);
+                int slot = ClusterSlotHashUtil.calculateSlot(tag);
+                if (tags[slot] == null) {
+                    tags[slot] = tag;
+                    remaining--;
+                }
+            }
+            return tags;
+        }
     }
 
     /** 仅当键里仍是本次读到的值时才删除；重复的清理逻辑集中在此。 */

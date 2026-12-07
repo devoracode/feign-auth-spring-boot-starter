@@ -199,13 +199,21 @@ final class FeignAuthStatusHandler {
 		return null;
 	}
 
-	/** 按匹配到的缓存键驱逐令牌，只有实际驱逐成功才向 Feign 发出重试信号。 */
+	/** 确认原请求令牌后才驱逐，缓存已刷新时也允许重放。 */
 	private Exception handleExpiredToken(String methodKey, Response response, ResolvedService resolved,
 			ResolvedRequest request, Integer detectedStatus, BodyPreview bodyPreview) {
 
+		String usedToken = usedAccessToken(response.request(), authOf(resolved));
+		if (usedToken == null) {
+			String message = failureMessage(resolved.getServiceName(), detectedStatus,
+					"OAuth2 token eviction skipped (request token unavailable), request not retried");
+			if (log.isWarnEnabled()) {
+				log.warn(message);
+			}
+			return remoteError(methodKey, boundedResponse(response, bodyPreview), message);
+		}
 		TokenFetcher.EvictionOutcome outcome = this.tokenFetcher.invalidateToken(resolved.getServiceName(),
-				resolved.routePathOr(request.getRequestPath()),
-				usedAccessToken(response.request(), authOf(resolved)));
+				resolved.routePathOr(request.getRequestPath()), usedToken);
 		if (outcome == TokenFetcher.EvictionOutcome.REFRESHED_ELSEWHERE) {
 			// 缓存里已是别的线程刷新的新令牌：不驱逐、也不进入重放循环，但这次请求仍值得用新令牌重放一次
 			String message = failureMessage(resolved.getServiceName(), detectedStatus,
@@ -235,18 +243,24 @@ final class FeignAuthStatusHandler {
 	 * 读取本次请求实际发出的令牌，用于按值驱逐。
 	 *
 	 * <p>取的是<b>最终</b> {@code Response.request()} 的头：经过拦截器与定制器之后的值才真正发往远端。
-	 * 缺少头、前缀不匹配（说明这个头不是 starter 注入的）或值为空白时返回 {@code null}，
-	 * 驱逐退化为无条件删除。
+	 * 缺少头、存在多个值、前缀不匹配或值为空白时返回 {@code null}。
 	 */
 	private static String usedAccessToken(Request request, FeignAuthProperties.Auth auth) {
 		if (request == null || auth == null || request.headers() == null) {
 			return null;
 		}
 		String headerValue = null;
+		String headerName = auth.resolveHeaderName();
 		for (Map.Entry<String, Collection<String>> header : request.headers().entrySet()) {
-			if (auth.resolveHeaderName().equalsIgnoreCase(header.getKey()) && header.getValue() != null) {
-				headerValue = header.getValue().stream().filter(StringUtils::isNotBlank).findFirst().orElse(null);
-				break;
+			if (headerName.equalsIgnoreCase(header.getKey())) {
+				Collection<String> values = header.getValue();
+				if (headerValue != null || values == null || values.size() != 1) {
+					return null;
+				}
+				headerValue = values.iterator().next();
+				if (StringUtils.isBlank(headerValue)) {
+					return null;
+				}
 			}
 		}
 		if (headerValue == null) {
@@ -258,7 +272,8 @@ final class FeignAuthStatusHandler {
 		if (!headerValue.startsWith(prefix)) {
 			return null;
 		}
-		return StringUtils.trimToNull(headerValue.substring(prefix.length()));
+		String token = headerValue.substring(prefix.length());
+		return StringUtils.isBlank(token) ? null : token;
 	}
 
 	/**

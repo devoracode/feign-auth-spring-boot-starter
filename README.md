@@ -1208,13 +1208,14 @@ auth:
 
 1. 调用 `invalidateToken` 删除缓存；删除时带上**本次请求实际发出的令牌**（取自最终请求的鉴权头，按 `token-prefix` 剥离后比较）——只有缓存里仍是它才会删除，迟到的 401 不会误删其他线程已刷新的新令牌；
 2. 删除成功 → 抛 `RetryableException`，由 Feign 的 `Retryer` 决定是否重放；即使不重放，下次调用也会重新取号；
-3. 缓存里已是**别的**令牌（其他线程/实例已刷新）→ 不删除，同样抛 `RetryableException`，消息为 `OAuth2 token already refreshed elsewhere`，重放会直接用上新令牌；
+3. 冷却期外发现缓存里已是**别的**令牌（其他线程/实例已刷新）→ 不删除，同样抛 `RetryableException`，消息为 `OAuth2 token already refreshed elsewhere`，重放会直接用上新令牌；
 4. 删除未命中（冷却期内或缓存已空）→ 抛不可重试的 `FeignAuthTokenException`，消息含 `token eviction skipped (cooldown or cache empty), request not retried`。
 
-> 取不到实际令牌时（请求头缺失、前缀不匹配、值为空白）退化为无条件删除，与 2.0.0 行为一致。使用方自建的 `TokenStore` 未重写 `remove(key, expectedToken)` 时同样退化为无条件删除。
+> 请求头缺失、有多个值、前缀不匹配或值为空白时，Feign 返回原响应对应的错误，保留缓存，也不重放。显式调用 `invalidateToken(serviceName, requestPath)` 仍可在冷却期外按键驱逐。自建 `TokenStore` 需要实现 `remove(key, expectedToken)` 才能按值比对。
 
 同一 `{服务名}:{clientId}` 的驱逐有 **30 秒冷却**（**常量**，硬编码）：
 
+- Redis 模式共享冷却状态。Lua 脚本在一次操作中检查冷却、比对令牌、驱逐并设置冷却 TTL。进程内模式使用单调时钟计量冷却，自建存储可实现 `SharedEvictionTokenStore` 提供跨实例同等语义。
 - 冷却自「确实删掉了缓存令牌」起算；缓存早已被自身 TTL 淘汰干净、本次什么都没删的空转**不**写入冷却时间戳（否则会把随后真正能删掉的令牌一并锁死 30 秒）；「已被别人刷新」的驱逐同样不写入冷却——缓存里那个新令牌仍可能有效。
 - 冷却期内的重复过期响应不再清缓存、不再重放，直接抛 `FeignAuthTokenException`。
 - 目的：远端持续 401 时不形成「401 → 刷新 → 401」风暴轰击 IdP。

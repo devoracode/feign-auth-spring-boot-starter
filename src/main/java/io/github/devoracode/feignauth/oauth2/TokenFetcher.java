@@ -4,6 +4,8 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import io.github.devoracode.feignauth.oauth2.lock.LockProvider;
+import io.github.devoracode.feignauth.oauth2.store.SharedEvictionTokenStore;
+import io.github.devoracode.feignauth.oauth2.store.SharedEvictionTokenStore.EvictionResult;
 import io.github.devoracode.feignauth.oauth2.store.TokenStore;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -13,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 为已配置的 Feign 服务提供带缓存的 OAuth2 访问令牌。
@@ -37,9 +40,7 @@ public class TokenFetcher {
 
 	private final LockProvider lockProvider;
 
-	/** 各缓存键最近一次淘汰令牌的时间戳（毫秒），用于冷却判定。
-	 *  冷却窗口硬编码 30 秒且没有时钟注入口，「冷却已过」那一半分支由 FeignAuthErrorDecoderTest 反射写入旧时间戳覆盖 */
-	private final Map<String, Long> lastEvictionMillis = new ConcurrentHashMap<>();
+	private final Map<String, Long> lastEvictionNanos = new ConcurrentHashMap<>();
 
 	public TokenFetcher(FeignAuthProperties properties, OAuth2ClientMatcher clientMatcher,
 			OAuth2TokenRequestClient tokenRequestClient, TokenStore tokenStore,
@@ -130,24 +131,19 @@ public class TokenFetcher {
 
 		FeignAuthProperties.Client client = resolveClient(serviceName, service, requestPath);
 		String cacheKey = buildCacheKey(serviceName, client);
-		long now = System.currentTimeMillis();
-		Long lastEviction = this.lastEvictionMillis.get(cacheKey);
-		if (lastEviction != null && now - lastEviction < EVICT_COOLDOWN_MILLIS) {
+		EvictionResult result = evictCachedToken(serviceName, client, cacheKey, usedAccessToken);
+		if (result == EvictionResult.SUPPRESSED) {
 			if (log.isWarnEnabled()) {
 				log.warn("FeignAuth [oauth2] eviction suppressed by cooldown: service='{}', clientId='{}'",
 						serviceName, client.getId());
 			}
 			return EvictionOutcome.SUPPRESSED;
 		}
-		boolean removed = removeCachedToken(serviceName, client, cacheKey, usedAccessToken);
-		if (!removed) {
+		if (result == EvictionResult.NOT_REMOVED) {
 			// 没删掉：要么缓存里已换成别的令牌（并发刷新），要么本来就空（已按 TTL 过期）
 			return holdsAnotherToken(serviceName, client, cacheKey, usedAccessToken)
 					? EvictionOutcome.REFRESHED_ELSEWHERE : EvictionOutcome.ABSENT;
 		}
-		// 只在真正驱逐到令牌时才起算冷却：空转的淘汰（缓存已按 TTL 自行过期）或 remove 抛异常
-		// 都不该写入时间戳，否则会把随后确实能驱逐成功的尝试一并锁死 30 秒
-		this.lastEvictionMillis.put(cacheKey, now);
 		if (log.isInfoEnabled()) {
 			log.info("FeignAuth [oauth2] token evicted for service='{}', clientId='{}'",
 					serviceName, client.getId());
@@ -176,11 +172,14 @@ public class TokenFetcher {
 	 * {@code FeignAuthStatusHandler} 交给业务方：调用方看到的是与鉴权无关的异常类型，
 	 * 无法用 starter 声明的异常做统一降级。cause 一律保留，真实原因仍可读出。
 	 */
-	private boolean removeCachedToken(String serviceName, FeignAuthProperties.Client client, String cacheKey,
+	private EvictionResult evictCachedToken(String serviceName, FeignAuthProperties.Client client, String cacheKey,
 			String usedAccessToken) {
 		try {
-			return usedAccessToken == null ? this.tokenStore.remove(cacheKey)
-					: this.tokenStore.remove(cacheKey, usedAccessToken);
+			if (this.tokenStore instanceof SharedEvictionTokenStore) {
+				return Objects.requireNonNull(((SharedEvictionTokenStore) this.tokenStore).evict(
+						cacheKey, usedAccessToken, EVICT_COOLDOWN_MILLIS), "Missing shared token eviction result");
+			}
+			return evictLocally(cacheKey, usedAccessToken);
 		}
 		// starter 自己声明的两类异常原样透传，避免被下面二次包装成「驱逐失败」
 		// （与 RedisLockProvider 对 FeignAuthTokenException 的处理保持一致）
@@ -193,6 +192,25 @@ public class TokenFetcher {
 			throw new FeignAuthTokenException("FeignAuth: token eviction failed for service='" + serviceName
 					+ "', clientId='" + client.getId() + "': " + ex.getMessage(), ex);
 		}
+	}
+
+	private EvictionResult evictLocally(String cacheKey, String usedAccessToken) {
+		AtomicReference<EvictionResult> result = new AtomicReference<>(EvictionResult.NOT_REMOVED);
+		this.lastEvictionNanos.compute(cacheKey, (key, lastEviction) -> {
+			if (lastEviction != null && System.nanoTime() - lastEviction
+					< TimeUnit.MILLISECONDS.toNanos(EVICT_COOLDOWN_MILLIS)) {
+				result.set(EvictionResult.SUPPRESSED);
+				return lastEviction;
+			}
+			boolean removed = usedAccessToken == null ? this.tokenStore.remove(key)
+					: this.tokenStore.remove(key, usedAccessToken);
+			if (removed) {
+				result.set(EvictionResult.EVICTED);
+				return System.nanoTime();
+			}
+			return null;
+		});
+		return result.get();
 	}
 
 	/** 读取缓存，并把存储层故障收敛为 {@link FeignAuthTokenException}。 */

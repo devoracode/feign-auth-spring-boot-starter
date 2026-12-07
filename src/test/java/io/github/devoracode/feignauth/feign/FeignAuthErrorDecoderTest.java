@@ -22,6 +22,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -42,7 +43,7 @@ class FeignAuthErrorDecoderTest {
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-1");
 
 		Exception exception = decoder.decode("MeasureClient#getReading",
-				response(423, "https://api.service-a.com/api/measure/read/1"));
+				response(423, "https://api.service-a.com/api/measure/read/1", "token-1"));
 
 		assertThat(exception).isInstanceOf(RetryableException.class);
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-2");
@@ -64,7 +65,7 @@ class FeignAuthErrorDecoderTest {
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-1");
 
 		Exception exception = decoder.decode("MeasureClient#getReading",
-				response(401, "https://api.service-a.com/api/measure/read/1"));
+				response(401, "https://api.service-a.com/api/measure/read/1", "token-1"));
 
 		assertThat(exception).isInstanceOf(RetryableException.class);
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-2");
@@ -86,7 +87,7 @@ class FeignAuthErrorDecoderTest {
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-1");
 
 		Exception exception = decoder.decode("MeasureClient#getReading",
-				response(401, "https://api.service-a.com/api//measure/read/1"));
+				response(401, "https://api.service-a.com/api//measure/read/1", "token-1"));
 
 		// 修复前这条 URL 匹配不到 telemetry，会落到 default client 的缓存键上空转
 		assertThat(exception).isInstanceOf(RetryableException.class);
@@ -156,13 +157,14 @@ class FeignAuthErrorDecoderTest {
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-1");
 		// 首次 401：清缓存并重试
 		assertThat(decoder.decode("MeasureClient#getReading",
-				response(401, "https://api.service-a.com/api/measure/read/1"))).isInstanceOf(RetryableException.class);
+				response(401, "https://api.service-a.com/api/measure/read/1", "token-1")))
+				.isInstanceOf(RetryableException.class);
 		// 重试路径拉取新 token 并缓存
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-2");
 
 		// 冷却期内再次 401：淘汰被抑制，传播原始错误且不触发重试
 		Exception second = decoder.decode("MeasureClient#getReading",
-				response(401, "https://api.service-a.com/api/measure/read/1"));
+				response(401, "https://api.service-a.com/api/measure/read/1", "token-2"));
 		assertThat(second).isInstanceOf(FeignAuthTokenException.class);
 		assertThat(second instanceof RetryableException).isFalse();
 		// token-2 仍在缓存，未再拉取新令牌
@@ -183,10 +185,11 @@ class FeignAuthErrorDecoderTest {
 		FeignAuthErrorDecoder decoder = new FeignAuthErrorDecoder(new ServiceMatcher(properties), tokenFetcher);
 
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-1");
-		seedLastEvictionMillis(tokenFetcher, "measure:telemetry", System.currentTimeMillis() - 60_000L);
+		seedLastEvictionNanos(tokenFetcher, "measure:telemetry", System.nanoTime() - TimeUnit.SECONDS.toNanos(60));
 
 		assertThat(decoder.decode("MeasureClient#getReading",
-				response(401, "https://api.service-a.com/api/measure/read/1"))).isInstanceOf(RetryableException.class);
+				response(401, "https://api.service-a.com/api/measure/read/1", "token-1")))
+				.isInstanceOf(RetryableException.class);
 		assertThat(tokenFetcher.getToken("measure", "/api/measure/read/1")).isEqualTo("token-2");
 		assertThat(tokenRequestClient.getRequestCount()).isEqualTo(2);
 	}
@@ -194,15 +197,21 @@ class FeignAuthErrorDecoderTest {
 	// 冷却窗口硬编码 30 秒、无时钟注入口，本用例要的是「冷却已过」这一半（「冷却期内不驱逐」已由
 	// TokenFetcherTest 走公开 API 覆盖），只能反射把时间戳设成 60 秒前；改名时当场抛 NoSuchFieldException
 	@SuppressWarnings("unchecked")
-	private static void seedLastEvictionMillis(TokenFetcher fetcher, String cacheKey, long millis) throws Exception {
-		Field field = TokenFetcher.class.getDeclaredField("lastEvictionMillis");
+	private static void seedLastEvictionNanos(TokenFetcher fetcher, String cacheKey, long nanos) throws Exception {
+		Field field = TokenFetcher.class.getDeclaredField("lastEvictionNanos");
 		field.setAccessible(true);
-		((Map<String, Long>) field.get(fetcher)).put(cacheKey, millis);
+		((Map<String, Long>) field.get(fetcher)).put(cacheKey, nanos);
 	}
 
 	private static Response response(int status, String url) {
+		return response(status, url, null);
+	}
+
+	private static Response response(int status, String url, String usedToken) {
+		Map<String, Collection<String>> headers = usedToken == null ? Collections.emptyMap()
+				: Collections.singletonMap("x-token", Collections.singletonList(usedToken));
 		Request request = Request.create(Request.HttpMethod.GET, url,
-				Collections.<String, Collection<String>>emptyMap(),
+				headers,
 				null, StandardCharsets.UTF_8, new RequestTemplate());
 		return Response.builder()
 				.status(status)

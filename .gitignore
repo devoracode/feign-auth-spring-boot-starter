@@ -30,3 +30,4 @@ target
 !.gitignore
 !.github
 docs/
+CHANGELOG.md

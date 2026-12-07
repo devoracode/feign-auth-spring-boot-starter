@@ -2,9 +2,13 @@ package io.github.devoracode.feignauth.oauth2.store;
 
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
+import io.github.devoracode.feignauth.oauth2.store.SharedEvictionTokenStore.EvictionResult;
+import io.lettuce.core.cluster.SlotHash;
 import lombok.Getter;
 import lombok.Setter;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -17,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -33,6 +38,29 @@ class RedisTokenStoreTest {
 
 	private static final long VALID_EXPIRE_AT = 4102444800000L;
 	private static final String REDIS_KEY = "feign-auth:token:svc:client";
+
+	@ParameterizedTest
+	@CsvSource({"feign-auth:,svc:client", "feign-auth:{app}:,svc:client", "feign-auth:,svc:{client}",
+			"feign-auth:,svc:client}", "feign-auth:{}:,svc:client", "feign-auth:{,svc:client}"})
+	void sharedEvictionKeepsTheExistingTokenKeyAndUsesTheSameClusterSlot(String prefix, String cacheKey) {
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
+		FeignAuthProperties.Redis config = new FeignAuthProperties.Redis();
+		config.setKeyPrefix(prefix);
+		RedisTokenStore store = new RedisTokenStore(redisTemplate, config);
+		String hash = sha1Hex("used-token");
+		when(redisTemplate.execute(any(RedisScript.class), any(), eq(hash), eq("30000"))).thenReturn(2L);
+
+		assertThat(store.evict(cacheKey, "used-token", 30_000L)).isEqualTo(EvictionResult.SUPPRESSED);
+
+		@SuppressWarnings("unchecked")
+		ArgumentCaptor<List<String>> keysCaptor = ArgumentCaptor.forClass(List.class);
+		verify(redisTemplate).execute(any(RedisScript.class), keysCaptor.capture(), eq(hash), eq("30000"));
+		List<String> keys = keysCaptor.getValue();
+		assertThat(keys).hasSize(2);
+		assertThat(keys.get(0)).isEqualTo(prefix + "token:" + cacheKey);
+		assertThat(keys.get(1)).contains("eviction-cooldown:").isNotEqualTo(keys.get(0));
+		assertThat(SlotHash.getSlot(keys.get(1))).isEqualTo(SlotHash.getSlot(keys.get(0)));
+	}
 
 	@Test
 	void builtTemplateUsesStringSerializersForKeyAndValue() {

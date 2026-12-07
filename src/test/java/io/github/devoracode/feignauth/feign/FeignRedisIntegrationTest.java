@@ -11,6 +11,7 @@ import feign.codec.ErrorDecoder;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.oauth2.OAuth2AccessToken;
 import io.github.devoracode.feignauth.oauth2.store.RedisTokenStore;
+import io.github.devoracode.feignauth.oauth2.store.SharedEvictionTokenStore.EvictionResult;
 import io.github.devoracode.feignauth.oauth2.store.TokenStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -134,7 +135,7 @@ class FeignRedisIntegrationTest {
 		}
 		finally {
 			redis.delete(Arrays.asList(ordersTokenKey, fallbackTokenKey, ordersLockKey,
-					redisPrefix + "lock:" + FALLBACK_CACHE_KEY));
+					redisPrefix + "lock:" + FALLBACK_CACHE_KEY, cooldownKey(redisPrefix, ORDERS_CACHE_KEY)));
 		}
 	}
 
@@ -216,6 +217,50 @@ class FeignRedisIntegrationTest {
 		finally {
 			factory.destroy();
 		}
+	}
+
+	@Test
+	void twoStoresShareEvictionCooldownOnRealRedis() {
+		int redisPort = Integer.parseInt(System.getProperty(REDIS_PORT_PROPERTY));
+		LettuceConnectionFactory factory = new LettuceConnectionFactory(
+				new RedisStandaloneConfiguration("127.0.0.1", redisPort));
+		factory.afterPropertiesSet();
+		try {
+			StringRedisTemplate redis = new StringRedisTemplate(factory);
+			String prefix = "feign-auth-it:" + UUID.randomUUID() + ":";
+			FeignAuthProperties.Redis config = new FeignAuthProperties.Redis();
+			config.setKeyPrefix(prefix);
+			RedisTokenStore first = new RedisTokenStore(redis, config);
+			RedisTokenStore second = new RedisTokenStore(factory, config);
+			String cacheKey = "svc:client";
+			String tokenKey = prefix + "token:" + cacheKey;
+			String cooldownKey = cooldownKey(prefix, cacheKey);
+			try {
+				assertThat(first.evict(cacheKey, "old-token", 30_000L)).isEqualTo(EvictionResult.NOT_REMOVED);
+				seedToken(first, cacheKey, "first-token");
+				assertThat(second.evict(cacheKey, "old-token", 30_000L)).isEqualTo(EvictionResult.NOT_REMOVED);
+				assertThat(redis.hasKey(cooldownKey)).isFalse();
+
+				assertThat(first.evict(cacheKey, "first-token", 30_000L)).isEqualTo(EvictionResult.EVICTED);
+				assertThat(redis.getExpire(cooldownKey, TimeUnit.MILLISECONDS)).isBetween(1L, 30_000L);
+				seedToken(second, cacheKey, "new-token");
+				assertThat(second.evict(cacheKey, "new-token", 30_000L)).isEqualTo(EvictionResult.SUPPRESSED);
+				assertThat(first.get(cacheKey).getAccessToken()).isEqualTo("new-token");
+
+				redis.expire(cooldownKey, 0, TimeUnit.MILLISECONDS);
+				assertThat(second.evict(cacheKey, "new-token", 30_000L)).isEqualTo(EvictionResult.EVICTED);
+			}
+			finally {
+				redis.delete(Arrays.asList(tokenKey, cooldownKey));
+			}
+		}
+		finally {
+			factory.destroy();
+		}
+	}
+
+	private static String cooldownKey(String prefix, String cacheKey) {
+		return prefix + "eviction-cooldown:{" + prefix + "token:" + cacheKey + "}:" + cacheKey;
 	}
 
 	private static void seedToken(TokenStore store, String cacheKey, String value) {
