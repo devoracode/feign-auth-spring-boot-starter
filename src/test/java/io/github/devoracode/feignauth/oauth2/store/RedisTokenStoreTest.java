@@ -7,9 +7,12 @@ import io.lettuce.core.cluster.SlotHash;
 import lombok.Getter;
 import lombok.Setter;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -170,19 +173,38 @@ class RedisTokenStoreTest {
 	}
 
 	@Test
-	void getReturnsNullWithoutDeletingWhenTemplateCannotReadValue() {
+	@ExtendWith(OutputCaptureExtension.class)
+	void getReturnsNullWithoutDeletingWhenTemplateCannotReadValue(CapturedOutput output) {
 		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
 		@SuppressWarnings("unchecked")
 		ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
 		when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-		when(valueOperations.get(REDIS_KEY)).thenThrow(new SerializationException("bad json"));
+		String token = "synthetic-template-token";
+		when(valueOperations.get(REDIS_KEY)).thenThrow(new SerializationException("bad value: " + token));
 
 		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
 
 		// 模板层读失败时拿不到原始值做比对，宁可留给 TTL 兜底也不能无条件删除
 		assertThat(store.get("svc:client")).isNull();
+		assertThat(output.getAll()).contains(REDIS_KEY, "SerializationException", "leaving it to expire")
+				.doesNotContain(token);
 		verify(redisTemplate, never()).delete(REDIS_KEY);
 		verify(redisTemplate, never()).execute(any(RedisScript.class), any(), anyString());
+	}
+
+	@Test
+	@ExtendWith(OutputCaptureExtension.class)
+	void invalidCachedTokenIsConditionallyRemovedWithoutLoggingItsValue(CapturedOutput output) {
+		StringRedisTemplate redisTemplate = mockTemplateWithValues();
+		String token = "synthetic-cached-token";
+		String payload = "{\"accessToken\":\"" + token + "\",\"unknownField\":true}";
+		when(redisTemplate.opsForValue().get(REDIS_KEY)).thenReturn(payload);
+		RedisTokenStore store = new RedisTokenStore(redisTemplate, new FeignAuthProperties.Redis());
+
+		assertThat(store.get("svc:client")).isNull();
+		assertThat(output.getAll()).contains(REDIS_KEY, "UnrecognizedPropertyException", "conditional cleanup")
+				.doesNotContain(token);
+		verifyConditionalCleanup(redisTemplate, payload);
 	}
 
 	@Test

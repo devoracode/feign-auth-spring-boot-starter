@@ -86,7 +86,8 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
         }
         catch (SerializationException ex) {
             // 模板层反序列化失败时拿不到原始值做比对，贸然删除会误伤并发写入的新令牌
-            log.warn("FeignAuth [redis-store] cannot read key '{}': {}", fullKey, ex.getMessage());
+            log.warn("FeignAuth [redis-store] cannot read key '{}' ({}), leaving it to expire",
+                    fullKey, ex.getClass().getSimpleName());
             return null;
         }
         if (value == null || value.isEmpty()) {
@@ -100,8 +101,10 @@ public class RedisTokenStore implements SharedEvictionTokenStore {
         catch (IllegalArgumentException ex) {
             // 坏值（非法 JSON/旧格式/其他业务的 JSON）会让每次请求都静默重新拉取令牌，
             // 比对后删除，再由 put 以正确格式覆盖
-            log.warn("FeignAuth [redis-store] cannot deserialize key '{}': {}, removing it",
-                    fullKey, ex.getMessage());
+            Throwable cause = ex.getCause();
+            String errorType = (cause == null ? ex : cause).getClass().getSimpleName();
+            log.warn("FeignAuth [redis-store] cannot deserialize key '{}' ({}), attempting conditional cleanup",
+                    fullKey, errorType);
             deleteIfUnchanged(fullKey, value);
             return null;
         }
