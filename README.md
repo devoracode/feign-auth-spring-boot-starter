@@ -1,6 +1,8 @@
-# feign-auth-spring-boot-starter
+# feign-auth
 
-Spring Boot Starter，为 OpenFeign 提供**多服务鉴权自动注入**与**自定义 Header 扩展**。将不同第三方 API 的 Token 获取、缓存、注入逻辑集中到配置文件中，业务 FeignClient 统一使用 `FeignClientConfig` 即可；如需注入动态计算的自定义 Header，实现 `HeaderCustomizer` 接口并注册为 Spring Bean 即可。
+`feign-auth` 是面向 OpenFeign 的 Spring Boot Starter，为不同第三方 API 统一处理**多服务鉴权自动注入**与**自定义 Header 扩展**：Token 的获取、缓存、注入逻辑集中到配置文件中，业务 FeignClient 统一使用 `FeignClientConfig` 即可；如需注入动态计算的自定义 Header，实现 `HeaderCustomizer` 接口并注册为 Spring Bean 即可。
+
+工程为聚合多模块（`io.github.devoracode:feign-auth`）：核心逻辑在 `feign-auth-core`，自动配置在 `feign-auth-spring-boot-starter`。使用方只需声明 `feign-auth-spring-boot-starter` 一个制品，core 作为传递依赖自动引入。
 
 **本文是本项目的完整使用指南**，覆盖从安装到生产落地的全部内容：
 
@@ -120,7 +122,7 @@ Feign 业务请求
    └─▶ 远端响应（2xx）→ 正常返回
 ```
 
-**关键点：正向与反向的路径归一化口径必须完全一致**，否则 4xx 时匹配不到同一个服务，表现为「注入了令牌却不驱逐、不重放」。这是 starter 内部统一走 `PathUtils.normalizeRequestPath` 的原因。
+**关键点：正向与反向的路径归一化口径必须完全一致**，否则 4xx 时匹配不到同一个服务，表现为「注入了令牌却不驱逐、不重放」。这是 `feign-auth` 内部统一走 `PathUtils.normalizeRequestPath` 的原因。
 
 ### 1.4 适用范围
 
@@ -133,7 +135,7 @@ Feign 业务请求
 
 **不适合：**
 
-- 需要用户授权码、刷新令牌、密码模式等**交互式授权流程**——本 starter 只实现 `client_credentials`
+- 需要用户授权码、刷新令牌、密码模式等**交互式授权流程**——`feign-auth` 只实现 `client_credentials`
 - 需要按请求体内容、Header 值等非路径维度路由
 - 服务发现（负载均衡名）场景：匹配依赖 target 的真实 `scheme://host:port`，用 `name` 而不给 `url` 时通常匹配不上（见 [7.5](#75-未匹配与非法配置)）
 - 已经在用 Feign 拦截器且自建了完整令牌体系的项目——直接用现成方案更省事
@@ -144,11 +146,11 @@ Feign 业务请求
 
 | 项 | 要求 | 说明 |
 |---|---|---|
-| Java | 8+ | starter 以 `source/target 1.8` 编译；Boot 3 运行需 JDK 17+ |
+| Java | 8+ | `feign-auth` 产物以 `source/target 1.8` 编译；Boot 3 运行需 JDK 17+ |
 | Spring Boot | 2.2.x ~ 3.5.x | 依赖管理基线 2.2.5；自动配置同时注册 `spring.factories`（≤2.6）与 `AutoConfiguration.imports`（2.7+）；Boot 3 需 JDK 17 |
-| OpenFeign | 使用方自行引入 | 建议通过对应的 Spring Cloud BOM 引入 `spring-cloud-starter-openfeign` 以统一版本；`feign-core` 是 starter 的 optional 编译依赖，不向下传递 |
-| Apache HttpClient 4.x | starter 传递引入 | 仅用于 OAuth2 取号，不需要你声明 |
-| SLF4J | starter 传递引入 API | 日志由应用配置的 SLF4J 实现输出，starter 不额外引入日志实现 |
+| OpenFeign | 使用方自行引入 | 建议通过对应的 Spring Cloud BOM 引入 `spring-cloud-starter-openfeign` 以统一版本；`feign-core` 是 `feign-auth-core` 的 optional 编译依赖，不向下传递 |
+| Apache HttpClient 4.x | `feign-auth-core` 传递引入 | 仅用于 OAuth2 取号，不需要你声明 |
+| SLF4J | `feign-auth-core` 传递引入 API | 日志由应用配置的 SLF4J 实现输出，`feign-auth` 不额外引入日志实现 |
 | Spring Data Redis | 仅 `provider: redis` 时需要 | 对 `spring-boot-starter-data-redis` 是 `optional`，**不传递**；Boot 2.x 连接键为 `spring.redis.*`，Boot 3 为 `spring.data.redis.*` |
 
 只用默认的 `cache.provider: local` 时，classpath 上不需要任何 Redis 依赖。
@@ -157,13 +159,21 @@ Feign 业务请求
 
 ## 3. 安装
 
+工程结构（聚合 POM `io.github.devoracode:feign-auth`）：
+
+| 模块 | 内容 | 使用方是否需要声明 |
+|---|---|---|
+| `feign-auth-core` | 服务匹配、OAuth2 取号、令牌缓存、锁与 Feign 拦截 | 否，随 starter 传递引入 |
+| `feign-auth-spring-boot-starter` | 自动配置入口（`spring.factories` / `AutoConfiguration.imports`） | **是**，唯一需要声明的制品 |
+| `feign-auth-test-boot2` / `feign-auth-test-boot3` | 可运行的兼容性示例，只有测试代码 | 否，不发布 |
+
 ### 3.1 Maven
 
 ```xml
 <dependency>
     <groupId>io.github.devoracode</groupId>
     <artifactId>feign-auth-spring-boot-starter</artifactId>
-    <version>2.1.0-SNAPSHOT</version>
+    <version>2.1.0</version>
 </dependency>
 
 <!-- OpenFeign：使用方自行提供 -->
@@ -182,7 +192,7 @@ Feign 业务请求
 ### 3.2 Gradle
 
 ```groovy
-implementation 'io.github.devoracode:feign-auth-spring-boot-starter:2.1.0-SNAPSHOT'
+implementation 'io.github.devoracode:feign-auth-spring-boot-starter:2.1.0'
 implementation 'org.springframework.cloud:spring-cloud-starter-openfeign'
 
 // 仅 provider: redis 需要
@@ -201,7 +211,7 @@ implementation 'org.springframework.boot:spring-boot-starter-data-redis'
 | 3.4.x | `2024.0.x` | 4.2.x |
 | 3.5.x | `2025.0.x` | 4.3.x |
 
-> 工程是 `feign-auth` 聚合 POM 下的多模块构建：`feign-auth-core`（服务匹配、取号、缓存、Feign 拦截）、`feign-auth-spring-boot-starter`（自动配置）以及只用于测试的 `feign-auth-test-boot2` / `feign-auth-test-boot3`。core 与 starter 默认用 Spring Boot 2.2.5.RELEASE + feign-core 10.7.4 编译；两个测试模块各自锁定 BOM，分别在 Boot 2.7.18 + feign 11.10 与 Boot 3.2.4 + feign 13.6 下跑完整取号、鉴权与重试流程（本地 mock HTTP 服务）。CI 分三条腿：用仓库默认组合跑全部单元测试的默认构建（JDK 17），以及两条逐个小版本切换的兼容矩阵——JDK 8 下构建 Boot 2.2–2.7（Spring Cloud Hoxton → 2020.0 → 2021.0），JDK 17 下构建 Boot 3.0–3.5（2022.0 → 2023.0 → 2024.0 → 2025.0）。Spring Boot 3.x 要求 JDK 17，`feign-auth-test-boot3` 只在 JDK 17+ 参与构建；Redis 连接键 2.x 为 `spring.redis.*`、3.x 为 `spring.data.redis.*`；starter 自身仍输出 Java 8 字节码，同一条制品同时支持两代。
+> 构建基线：core 与 starter 用 Spring Boot 2.2.5.RELEASE + feign-core 10.7.4 编译，产物为 Java 8 字节码，同一条制品同时支持 Boot 2.x / 3.x；两个测试模块各自锁定 BOM（Boot 2.7.18 + feign 11.10、Boot 3.2.4 + feign 13.6），用本地 mock HTTP 服务跑完整的取号、鉴权与重试流程。CI 分三条腿：默认组合的全量单元测试（JDK 17），以及 JDK 8 × Boot 2.2–2.7、JDK 17 × Boot 3.0–3.5 两条逐个小版本切换的兼容矩阵（Spring Cloud 按官方兼容关系配对）。Redis 连接键 2.x 为 `spring.redis.*`、3.x 为 `spring.data.redis.*`。
 
 本地 `mvn test` 默认不需要 Redis。若要运行这条集成测试，先在 `127.0.0.1` 启动独立的测试 Redis，再指定端口（示例为 `16399`）。测试只清理本次运行创建的键。
 
@@ -218,7 +228,7 @@ mvn -pl feign-auth-spring-boot-starter -am test \
 mvn dependency:tree -Dincludes=io.github.devoracode
 ```
 
-应输出 `io.github.devoracode:feign-auth-spring-boot-starter:jar:2.1.0-SNAPSHOT`、它传递依赖的 `io.github.devoracode:feign-auth-core`，以及 `org.apache.httpcomponents:httpclient`（取号用的，不需要你声明）。
+应输出 `io.github.devoracode:feign-auth-spring-boot-starter:jar:2.1.0`、它传递依赖的 `io.github.devoracode:feign-auth-core`，以及 `org.apache.httpcomponents:httpclient`（取号用的，不需要你声明）。
 
 ### 3.4 安装后如何确认生效
 
@@ -306,10 +316,10 @@ public interface OrderFeignClient {
 
 四个要点：
 
-1. **`configuration = FeignClientConfig.class` 不能漏。** 漏了以后请求照样发出去，但不带认证 Header、也不会做过期重放，典型现象是对端一直回 401 而日志里一条 `FeignAuth` 都没有。`FeignClientConfig` 由 starter 提供，不需要自己写。
+1. **`configuration = FeignClientConfig.class` 不能漏。** 漏了以后请求照样发出去，但不带认证 Header、也不会做过期重放，典型现象是对端一直回 401 而日志里一条 `FeignAuth` 都没有。`FeignClientConfig` 由 `feign-auth-core` 提供（随 starter 传递引入），不需要自己写。
 2. **`url` 用 `${feign-auth.services.<name>.base-url}` 引用**，避免域名写两处对不上。直接写死也可以，但必须与 `base-url` 的协议、端口、路径完全一致。
 3. **占位符键名拼错不会编译报错**。如果启动时没有拦住未解析的 `${...}`，首次调用会因无效目标地址失败（`cannot resolve a valid HTTP(S) request URL`），不会回退到其他服务的凭证。
-4. **启动类忘了 `@EnableFeignClients`**，否则注入客户端时启动报 `NoSuchBeanDefinitionException`（与 starter 无关）。接口不在启动类所在包时写 `@EnableFeignClients(basePackages = "com.acme.feign")`。
+4. **启动类忘了 `@EnableFeignClients`**，否则注入客户端时启动报 `NoSuchBeanDefinitionException`（与 `feign-auth` 无关）。接口不在启动类所在包时写 `@EnableFeignClients(basePackages = "com.acme.feign")`。
 
 ### 4.3 业务代码完全不感知 token
 
@@ -354,11 +364,11 @@ DEBUG io.github.devoracode.feignauth.feign.FeignAuthRequestInterceptor : FeignAu
 
 第二次及以后的调用只剩 DEBUG 那行——令牌命中缓存，不再取号。
 
-> starter 日志**不会打印令牌或密钥内容**。想核对发出去的 Header 值，需要本机抓包或让对端回显。
+> `feign-auth` 的日志**不会打印令牌或密钥内容**。想核对发出去的 Header 值，需要本机抓包或让对端回显。
 
-### 4.5 先绕开 starter，验证凭证本身能不能拿到
+### 4.5 先绕开 feign-auth，验证凭证本身能不能拿到
 
-怀疑配置对不对之前，先用 curl 手工取一次号，把「凭证/端点问题」和「starter 写法问题」分开。默认写法（`method: post`，请求体是 JSON）对应：
+怀疑配置对不对之前，先用 curl 手工取一次号，把「凭证/端点问题」和「`feign-auth` 配置写法问题」分开。默认写法（`method: post`，请求体是 JSON）对应：
 
 ```bash
 curl -s -X POST "https://api.example.com/oauth/token" \
@@ -385,7 +395,7 @@ curl -s -X POST "https://api.example.com/oauth/token" \
   -d "grant_type=client_credentials"
 ```
 
-响应里出现 `access_token` 说明凭证、端点、认证方式都对，问题一定出在 YAML 写法上；出现 `error=invalid_client` 就先去核对凭证，别改 starter 配置。
+响应里出现 `access_token` 说明凭证、端点、认证方式都对，问题一定出在 YAML 写法上；出现 `error=invalid_client` 就先去核对凭证，别改 `feign-auth` 配置。
 
 ---
 
@@ -560,7 +570,7 @@ token-prefix: "Bearer "     # 结果为 Authorization: Bearer eyJ...
 | `client-secret` | String | `client_secret` | 请求中 client secret 的字段名 |
 | `grant-type` | String | `grant_type` | 请求中 grant type 的字段名（仅在自定义字段名场景生效） |
 
-字段名同时用于**剥离凭据**：走 Basic 认证时，starter 用同一份字段名口径从参数表里移除凭据，因此改名后两侧依然对齐。
+字段名同时用于**剥离凭据**：走 Basic 认证时，`feign-auth` 用同一份字段名口径从参数表里移除凭据，因此改名后两侧依然对齐。
 
 空白（`""` / 纯空格）与未配置同义，回退到上表的默认字段名——否则会拼出空参数名，IdP 收不到 `client_id`。`clients[].grant-type` 为空白时同样回退到 `client_credentials`。
 
@@ -612,7 +622,7 @@ feign-auth:
 
 ### 5.8 `http`
 
-只影响 starter 内置的**取号** HTTP 客户端，不影响业务 Feign 请求。
+只影响 `feign-auth` 内置的**取号** HTTP 客户端，不影响业务 Feign 请求。
 
 | 配置键 | 类型 | 默认值 | 含义 |
 |---|---|---|---|
@@ -622,7 +632,7 @@ feign-auth:
 | `max-total` | int | `200` | 连接池最大连接数 |
 | `default-max-per-route` | int | `50` | 单路由最大连接数 |
 
-- 三个超时都必须**严格大于 0**，且不能小于 1 毫秒（`0` / 负数 / 不足 1ms 都非法）。Apache HttpClient 把 `0` 解释为「无限等待」，starter 不做静默钳制，而是在启动期抛 `FeignAuthConfigurationException` 并点名具体配置键。
+- 三个超时都必须**严格大于 0**，且不能小于 1 毫秒（`0` / 负数 / 不足 1ms 都非法）。Apache HttpClient 把 `0` 解释为「无限等待」，`feign-auth` 不做静默钳制，而是在启动期抛 `FeignAuthConfigurationException` 并点名具体配置键。
 - `max-total` 与 `default-max-per-route` 必须 > 0，否则启动期失败。
 - 内置客户端已关闭**自动重试**、**3xx 重定向跟随**与 **Cookie 管理**：连接中断/超时直接失败；IdP 返回 3xx 按非 2xx 抛异常，凭证不会随重定向发送到 `Location`；IdP 下发的 `Set-Cookie` 不会被保存或回传——默认 CookieStore 是进程级共享的，否则一个 IdP 的会话 Cookie 会被重放进其他客户端的取号请求。
 - 该客户端是容器 Bean，上下文关闭时自动 `close()` 释放连接池。
@@ -668,7 +678,7 @@ feign-auth:
 - 推荐 kebab-case（`token-url`、`expire-ahead-seconds`）；Spring Boot 的宽松绑定同时接受 `tokenUrl`、`TOKEN_URL` 等写法。
 - `Duration` 支持 `5s`、`500ms`、`1m` 等写法。
 - 环境变量：`feign-auth.cache.provider` 对应 `FEIGNAUTH_CACHE_PROVIDER`（Spring 映射时丢掉属性名中的短横线、把 `.` 换成 `_`）。写成 `FEIGN_AUTH_...` **不会**生效。
-- IDE 中可自动补全——starter 打包了 `META-INF/additional-spring-configuration-metadata.json`。
+- IDE 中可自动补全——`feign-auth-core` 打包了 `META-INF/additional-spring-configuration-metadata.json`。
 
 ---
 
@@ -717,9 +727,9 @@ Content-Type: application/json
 **配套规则：**
 
 - 走 Basic 时只摘掉凭据两个字段（字段名取自 `request-fields`，改名后同样生效），`grant_type` 等其他参数照常发送。
-- 已经在 `token-request-headers` 或 `HeaderCustomizer` 里配置了 `Authorization` 时**以你的配置为准**：starter 不代发凭据（此时凭据也不会出现在参数里），只在 DEBUG 记一条说明。`post` + `auto` 时凭证仍按参数发送，你设置的 `Authorization` 会原样带到取号请求上。
+- 已经在 `token-request-headers` 或 `HeaderCustomizer` 里配置了 `Authorization` 时**以你的配置为准**：`feign-auth` 不代发凭据（此时凭据也不会出现在参数里），只在 DEBUG 记一条说明。`post` + `auto` 时凭证仍按参数发送，你设置的 `Authorization` 会原样带到取号请求上。
 - Basic 用 UTF-8 编码 `id:secret`（与请求体同口径）。`client_id` 含冒号导致无法构造 Basic 时，抛 `FeignAuthConfigurationException` 并点名该服务，提示改 `client_id` 或退回 `client-authentication: parameters`。
-- 显式选择 `parameters` 且 `method: get` 时，凭据会重新回到 URL 中：starter 不拦阻，但每次取号记一条 WARN 说明泄露面，便于定位配置来源。
+- 显式选择 `parameters` 且 `method: get` 时，凭据会重新回到 URL 中：`feign-auth` 不拦阻，但每次取号记一条 WARN 说明泄露面，便于定位配置来源。
 
 ### 6.3 令牌请求体编码
 
@@ -727,7 +737,7 @@ POST 取号的请求体编码由 `token-request-headers` 中的 `Content-Type` �
 
 | `Content-Type` | 请求体 |
 |---|---|
-| `application/json`、`text/json`、`*/*+json` 等 JSON 族 | JSON 对象（用 starter 自带的固定映射器，不借用容器的 `ObjectMapper`） |
+| `application/json`、`text/json`、`*/*+json` 等 JSON 族 | JSON 对象（用 `feign-auth` 自带的固定映射器，不借用容器的 `ObjectMapper`） |
 | `application/x-www-form-urlencoded` | UTF-8 表单键值对（RFC 6749 的 token 端点惯例） |
 | `application/json;charset=GBK` | JSON，按声明字符集编码 |
 | 无法解析的值 | 首次取号时抛 `FeignAuthConfigurationException: Invalid Content-Type in token-request-headers: '<值>'` |
@@ -737,7 +747,7 @@ POST 取号的请求体编码由 `token-request-headers` 中的 `Content-Type` �
 
 > `Content-Type` 可以来自 YAML，也可以由 `HeaderCustomizer` 的取号请求分支设置；两者最后都会被读取。
 >
-> **starter 不使用业务系统的 `ObjectMapper`**：取号请求体的序列化、令牌响应与错误响应的解析，一律走 starter 自带的 `support/JsonUtils`（固定配置的映射器）。业务系统对 `ObjectMapper` 的任何改动（缩进、命名策略、自定义 `Module`）都不会改变发给 IdP 的请求体，也不会改变令牌解析的行为。starter 也**不向应用上下文注册任何 `ObjectMapper` Bean**——`context.getBean(ObjectMapper.class)` 只会拿到业务系统自己的（或报缺失）。
+> **`feign-auth` 不使用业务系统的 `ObjectMapper`**：取号请求体的序列化、令牌响应与错误响应的解析，一律走 `feign-auth` 自带的 `support/JsonUtils`（固定配置的映射器）。业务系统对 `ObjectMapper` 的任何改动（缩进、命名策略、自定义 `Module`）都不会改变发给 IdP 的请求体，也不会改变令牌解析的行为。`feign-auth` 也**不向应用上下文注册任何 `ObjectMapper` Bean**——`context.getBean(ObjectMapper.class)` 只会拿到业务系统自己的（或报缺失）。
 
 ### 6.4 取号参数与 `grant-type`
 
@@ -800,7 +810,7 @@ Token request failed: 403
 
 ### 6.6 凭据与传输安全
 
-**`token-url` 请使用 HTTPS**。配成明文 `http://` 时，`client_secret` 与返回的 access token 都明文过网，同网段中间人可直接取走；客户端凭证一旦泄露，等价于该 Client 的全部权限。starter 对明文端点**不告警也不拦阻**，`token-url` 的协议只能由配置自行保证。生产环境须自行确认 `token-url` 为 HTTPS，且未放宽证书校验。
+**`token-url` 请使用 HTTPS**。配成明文 `http://` 时，`client_secret` 与返回的 access token 都明文过网，同网段中间人可直接取走；客户端凭证一旦泄露，等价于该 Client 的全部权限。`feign-auth` 对明文端点**不告警也不拦阻**，`token-url` 的协议只能由配置自行保证。生产环境须自行确认 `token-url` 为 HTTPS，且未放宽证书校验。
 
 > **已知边界**：`token-url` 缺少协议名时，错误形态取决于写法（首段是否含冒号）——
 > - 写成 `127.0.0.1:8080/oauth/token`（首段含冒号）：URI 解析直接失败，GET/POST 都在请求期抛 `FeignAuthConfigurationException: Invalid token-url for service '...'`；
@@ -975,7 +985,7 @@ feign-auth:
 
 > **⚠️ 写入次序：认证 Header 先写，`request-headers` 与定制器后写。** 最终合并进 `RequestTemplate` 时采用「先清除同名 Header 再写入」，所以如果静态 `request-headers` 的键与 `token-header`（OAuth2）或 `header-name`（API Key）同名，**静态值会覆盖认证值**，请求将以静态值发出。这两处不要使用同名键。
 
-> `HeaderCustomizer` 同名也是覆盖：定制器跑在认证头之后（副本头、签名等用法要读到它），合并时又是「先清除同名再写入」。**认证头被顶掉时——静态 `request-headers` 同名、或定制器改写——starter 会记一条 WARN**，点名是哪个头、哪个服务；但覆盖方的值**仍然生效**，请求会带着它发出（远端只回 401，本地原本毫无线索）。头名按**大小写不敏感**比较：写 `X-Token` 同样会顶掉 `x-token`。
+> `HeaderCustomizer` 同名也是覆盖：定制器跑在认证头之后（副本头、签名等用法要读到它），合并时又是「先清除同名再写入」。**认证头被顶掉时——静态 `request-headers` 同名、或定制器改写——`feign-auth` 会记一条 WARN**，点名是哪个头、哪个服务；但覆盖方的值**仍然生效**，请求会带着它发出（远端只回 401，本地原本毫无线索）。头名按**大小写不敏感**比较：写 `X-Token` 同样会顶掉 `x-token`。
 
 `request-headers` 与 `token-request-headers` 各管各的，**不会**自动互相带过去，需要两边都带就分别写两份。
 
@@ -1171,15 +1181,15 @@ feign-auth:
 **Redis 缓存特点：**
 
 - 利用 Redis TTL 自动过期机制，多实例共享 Token，避免重复获取
-- 使用 `provider: redis` 需自行声明 `org.springframework.boot:spring-boot-starter-data-redis`（starter 对它的依赖是 `optional`，不会传递进来），再配置 Redis 连接（`spring.redis.*` 等；Boot 3 为 `spring.data.redis.*`）使容器中存在 `RedisConnectionFactory`；只用 `provider: local` 时无需任何 Redis 依赖，classpath 上也不会出现 Spring Data Redis
+- 使用 `provider: redis` 需自行声明 `org.springframework.boot:spring-boot-starter-data-redis`（`feign-auth` 对它的依赖是 `optional`，不会传递进来），再配置 Redis 连接（`spring.redis.*` 等；Boot 3 为 `spring.data.redis.*`）使容器中存在 `RedisConnectionFactory`；只用 `provider: local` 时无需任何 Redis 依赖，classpath 上也不会出现 Spring Data Redis
 - 容器内**没有** `RedisConnectionFactory` 时（依赖被排除、`RedisAutoConfiguration` 被 exclude 等），启动即抛 `FeignAuthConfigurationException` 并在信息里点名 `feign-auth.cache.provider=redis` 与两种修法（补 Redis 配置或改回 `local`），不再是一句看不出根因的 `NoSuchBeanDefinitionException: TokenStore`
-- 存储格式：键为纯 String（见 [5.7](#57-cache) 的 Key 格式表），值为**固定类型的 JSON**（只含 `accessToken` / `ttl` / `expireAt` 三个字段，不带任何类型元数据），由 starter 自建的 `StringRedisTemplate`（键值均为 `StringRedisSerializer`）读写，令牌 JSON 经内部 `JsonUtils`（固定配置的 `ObjectMapper`）序列化与反序列化，**不借用**容器中已有的 `RedisTemplate` / `StringRedisTemplate` Bean 及其序列化器，因此使用方或其他组件的序列化配置不会破坏令牌读写
+- 存储格式：键为纯 String（见 [5.7](#57-cache) 的 Key 格式表），值为**固定类型的 JSON**（只含 `accessToken` / `ttl` / `expireAt` 三个字段，不带任何类型元数据），由 `feign-auth` 自建的 `StringRedisTemplate`（键值均为 `StringRedisSerializer`）读写，令牌 JSON 经内部 `JsonUtils`（固定配置的 `ObjectMapper`）序列化与反序列化，**不借用**容器中已有的 `RedisTemplate` / `StringRedisTemplate` Bean 及其序列化器，因此使用方或其他组件的序列化配置不会破坏令牌读写
 - 令牌条目不写 `@class` 之类的类型信息，读取时也**不以值里的类名决定实例化哪个类**：即使 Redis 被第三方写入（共享实例、弱口令、与其他业务共库等），恶意载荷也只会被拒绝并清理，不会被实例化；早期版本写入的带 `@class` 条目仍可正常读出，无需清缓存
 - 默认 `lua` 模式下，读取到已过期条目或无法反序列化的值时，通过 Lua 比对刚读到的值的 SHA-1 摘要后再删除，避免误删并发写入的新令牌。`commands` 模式分步比对和删除。清理是惰性的，键的 Redis TTL 仍会兜底过期
 - Redis 缓存值读取或解析失败时，Starter 的告警只记录缓存键、异常类型和处理方式。
 - 模板层读取失败时拿不到原始值做比对，只记 WARN 并返回未命中，不删除该键（避免退化成无条件 `DEL`）
 - 排障时可直接 `GET feign-auth:token:{serviceName}:{clientId}` 查看内容。注意该 JSON 内含**令牌明文**，Redis 实例需按敏感数据要求做访问控制与持久化策略
-- 若使用方同时自备 `TokenStore` 与 `LockProvider`，Redis 连接是否存在都不受影响；只自备其一时，另一侧仍按上述规则快速失败。使用方自备 `TokenFetcher` 时本节的两条校验都不参与——此时 starter 的缓存装配整体让位，容器里没有任何组件消费 `TokenStore` / `LockProvider`
+- 若使用方同时自备 `TokenStore` 与 `LockProvider`，Redis 连接是否存在都不受影响；只自备其一时，另一侧仍按上述规则快速失败。使用方自备 `TokenFetcher` 时本节的两条校验都不参与——此时 `feign-auth` 的缓存装配整体让位，容器里没有任何组件消费 `TokenStore` / `LockProvider`
 
 ### 9.3 锁机制
 
@@ -1223,7 +1233,7 @@ feign-auth:
 
 ### 9.5 过期令牌的识别
 
-远端响应满足以下任一条件时，starter 认定缓存的令牌已过期：
+远端响应满足以下任一条件时，`feign-auth` 认定缓存的令牌已过期：
 
 1. **HTTP 状态码**命中 `expired-token-statuses`（默认 `[401, 421, 423]`）；
 2. HTTP 状态码**不**命中，但服务是 OAuth2 且配置了 `response-status-field`，响应体该字段的值命中列表。
@@ -1481,7 +1491,7 @@ public class PerServiceRetryConfig {
 
 | 坑 | 说明 |
 |---|---|
-| `new Retryer.Default()` 无参构造 | 是 **5 次尝试**且不限方法。想沿用 starter 的 2 次上限就显式写 `new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2)` |
+| `new Retryer.Default()` 无参构造 | 是 **5 次尝试**且不限方法。想沿用 `feign-auth` 的 2 次上限就显式写 `new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2)` |
 | `clone()` 返回 `this` | `Retryer.Default` 的尝试次数是**实例字段**，共享会让并发请求互相偷走重试次数——本该重试的请求可能一次都不重试 |
 | 令牌过期重放不额外等待 | Starter 抛 `RetryableException` 时把 `retryAfter` 设为**当前时刻**，重放随即发生：取号是在重放时同步完成的（新令牌就在那次请求里取到），固定等 1 秒只是白等；「401→刷新→401」的循环由 30 秒驱逐冷却兜住。`retryAfter` 仍保持非 null（自定义 `Retryer` 用它区分令牌过期重放与传输失败，见速查表），`Retryer.Default` 遇到已到点的时刻不会睡 |
 | 数组顺序写反 | 上下文里出现两个 `Retryer`，按类型查找失败 → 启动即失败。自定义配置类必须排在 `FeignClientConfig` 前面；顺序无法保证时给自定义 `Retryer` 加 `@Primary` |
@@ -1604,7 +1614,7 @@ auth:
   type: oauth2
   token-url: http://legacy-idp.internal/oauth/token
   method: get
-  client-authentication: parameters    # starter 会记一条 WARN 提示凭据在 URL 中
+  client-authentication: parameters    # feign-auth 会记一条 WARN 提示凭据在 URL 中
   clients:
     - id: legacy-id
       secret: legacy-secret
@@ -2253,19 +2263,19 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | 术语 | 在本文里的意思 | 主要出现在 |
 |---|---|---|
 | starter | Spring Boot 的「自动装配依赖包」：引进来就自动生效，不需要你写 `@Bean` | 全文 |
-| Bean / 容器 | 交给 Spring 管理的对象。starter 的取号器、匹配器、缓存都是 Bean | [3.4](#34-安装后如何确认生效)、[12](#12-扩展点) |
+| Bean / 容器 | 交给 Spring 管理的对象。`feign-auth` 的取号器、匹配器、缓存都是 Bean | [3.4](#34-安装后如何确认生效)、[12](#12-扩展点) |
 | OpenFeign / Feign | 把 HTTP 调用写成 Java 接口的框架；`@FeignClient` 标注的那个接口就是你要用的客户端 | [4](#4-快速开始) |
-| 拦截器（`RequestInterceptor`） | 请求发出前必过的一段代码，starter 在这里把令牌塞进 Header | [1.3](#13-一次请求的处理流程) |
-| 错误解码器（`ErrorDecoder`） | 收到非 2xx 响应时决定「抛什么异常」的一段代码，starter 在这里判断令牌是否过期 | [1.3](#13-一次请求的处理流程) |
+| 拦截器（`RequestInterceptor`） | 请求发出前必过的一段代码，`feign-auth` 在这里把令牌塞进 Header | [1.3](#13-一次请求的处理流程) |
+| 错误解码器（`ErrorDecoder`） | 收到非 2xx 响应时决定「抛什么异常」的一段代码，`feign-auth` 在这里判断令牌是否过期 | [1.3](#13-一次请求的处理流程) |
 | 重试器（`Retryer`） | 决定失败的请求是否再发一次、间隔多久 | [9.7](#97-重试与请求重放) |
 | OAuth2 | 一种「先拿令牌、再带令牌访问」的授权协议；本文只用 `client_credentials`（机器对机器）这一种模式 | [6](#6-认证方式) |
 | IdP | Identity Provider，发令牌的那台服务器（`token-url` 指向它） | [6](#6-认证方式) |
 | `access_token` / 令牌 | IdP 发给你的访问凭证，有效期内可重复使用，过期后要重新取 | [6.5](#65-token-响应解析) |
 | `client_id` / `client_secret` | 应用的身份与密码，用来换令牌；配在 `auth.clients[]` 下 | [5.5](#55-authclients) |
 | Basic 认证 | 把 `client_id:client_secret` 做 Base64 后放进 `Authorization` 头，而不是放进请求体 | [6.2](#62-客户端认证方式client-authentication) |
-| TTL | 令牌还能活多少秒；starter 用它决定缓存过期时间 | [6.5](#65-token-响应解析) |
+| TTL | 令牌还能活多少秒；`feign-auth` 用它决定缓存过期时间 | [6.5](#65-token-响应解析) |
 | Header | HTTP 请求头，键值对；对端靠它认令牌 | [8](#8-header-注入) |
-| authority / `baseUrl` | URL 里的 `scheme://host:port` 部分。starter 用它认服务，`base-url` 上的路径另作前缀用 | [7.1](#71-匹配算法) |
+| authority / `baseUrl` | URL 里的 `scheme://host:port` 部分。`feign-auth` 用它认服务，`base-url` 上的路径另作前缀用 | [7.1](#71-匹配算法) |
 | 路径前缀 | `clients[].path-prefixes` / `auth.path-prefixes` 里写的路径开头，用来区分同一 host 下的不同服务或凭证 | [7](#7-路由与匹配) |
 | 兜底 / 默认凭证 | 没配路径前缀的那一项，前缀都不命中时用它 | [7.1](#71-匹配算法) |
 | 缓存键 | 令牌在缓存里的名字，格式 `{服务名}:{clientId}`；Redis 下还会带 `key-prefix` | [9.1](#91-缓存键) |
@@ -2281,7 +2291,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | BOM | 一份「版本清单」依赖，import 之后其它依赖不用逐个写版本号 | [3.2](#32-gradle) |
 | optional 依赖 | 不向下传递的依赖：Redis 与 `feign-core` 都是 optional——Redis 在 `provider: redis` 时需自行声明，`feign-core` 由使用方的 `spring-cloud-starter-openfeign` 提供 | [2](#2-环境要求) |
 | 启动期 / 请求期 | 启动期失败 = 应用起不来；请求期失败 = 能启动，用到才报错。两者的排查方式不同 | [5.9](#59-校验时机矩阵) |
-| 明文 / HTTPS | `http://` 下密钥与令牌在网络上是可读的；starter 不检查协议、也不告警 | [6.6](#66-凭据与传输安全)、[14](#14-生产就绪检查清单) |
+| 明文 / HTTPS | `http://` 下密钥与令牌在网络上是可读的；`feign-auth` 不检查协议、也不告警 | [6.6](#66-凭据与传输安全)、[14](#14-生产就绪检查清单) |
 | nonce / HMAC 签名 | 某些对端要求每次请求带一次性随机数与签名，只能自己实现 `HeaderCustomizer` | [8.3](#83-动态-headerheadercustomizer-接口) |
 
 ---
