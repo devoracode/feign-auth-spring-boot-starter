@@ -201,12 +201,15 @@ implementation 'org.springframework.boot:spring-boot-starter-data-redis'
 | 3.4.x | `2024.0.x` | 4.2.x |
 | 3.5.x | `2025.0.x` | 4.3.x |
 
-> Maven 默认使用 Spring Boot 2.2.5.RELEASE + feign-core 10.7.4。CI 验证 JDK 8 + Boot 2.2.5 + feign 10.7.4、JDK 8/17 + Boot 2.7.18 + feign 11.10、JDK 17 + Boot 3.2.4 + feign 13.6，都运行真实 HTTP 和 Redis 的取号、鉴权及重试集成测试。Spring Boot 3.x 要求 JDK 17，Redis 连接键为 `spring.data.redis.*`（2.x 为 `spring.redis.*`）；starter 自身仍输出 Java 8 字节码，同一条制品同时支持两代。
+> 工程是 `feign-auth` 聚合 POM 下的多模块构建：`feign-auth-core`（服务匹配、取号、缓存、Feign 拦截）、`feign-auth-spring-boot-starter`（自动配置）以及只用于测试的 `feign-auth-test-boot2` / `feign-auth-test-boot3`。core 与 starter 默认用 Spring Boot 2.2.5.RELEASE + feign-core 10.7.4 编译；两个测试模块各自锁定 BOM，分别在 Boot 2.7.18 + feign 11.10 与 Boot 3.2.4 + feign 13.6 下跑完整取号、鉴权与重试流程（本地 mock HTTP 服务）。CI 分三条腿：用仓库默认组合跑全部单元测试的默认构建（JDK 17），以及两条逐个小版本切换的兼容矩阵——JDK 8 下构建 Boot 2.2–2.7（Spring Cloud Hoxton → 2020.0 → 2021.0），JDK 17 下构建 Boot 3.0–3.5（2022.0 → 2023.0 → 2024.0 → 2025.0）。Spring Boot 3.x 要求 JDK 17，`feign-auth-test-boot3` 只在 JDK 17+ 参与构建；Redis 连接键 2.x 为 `spring.redis.*`、3.x 为 `spring.data.redis.*`；starter 自身仍输出 Java 8 字节码，同一条制品同时支持两代。
 
 本地 `mvn test` 默认不需要 Redis。若要运行这条集成测试，先在 `127.0.0.1` 启动独立的测试 Redis，再指定端口（示例为 `16399`）。测试只清理本次运行创建的键。
 
 ```bash
-mvn test "-Dtest=FeignRedisIntegrationTest" "-Dfeign-auth.test.redis-port=16399"
+mvn -pl feign-auth-spring-boot-starter -am test \
+  "-Dtest=FeignRedisIntegrationTest" \
+  -Dsurefire.failIfNoSpecifiedTests=false \
+  "-Dfeign-auth.test.redis-port=16399"
 ```
 
 ### 3.3 确认依赖真的进来了
@@ -215,7 +218,7 @@ mvn test "-Dtest=FeignRedisIntegrationTest" "-Dfeign-auth.test.redis-port=16399"
 mvn dependency:tree -Dincludes=io.github.devoracode
 ```
 
-应输出 `io.github.devoracode:feign-auth-spring-boot-starter:jar:2.1.0-SNAPSHOT`，并带出 `org.apache.httpcomponents:httpclient`（取号用的，不需要你声明）。
+应输出 `io.github.devoracode:feign-auth-spring-boot-starter:jar:2.1.0-SNAPSHOT`、它传递依赖的 `io.github.devoracode:feign-auth-core`，以及 `org.apache.httpcomponents:httpclient`（取号用的，不需要你声明）。
 
 ### 3.4 安装后如何确认生效
 
@@ -233,6 +236,26 @@ mvn dependency:tree -Dincludes=io.github.devoracode
 | `tokenFetcher` | `TokenFetcher` | 取号、缓存、驱逐 |
 
 > `FeignClientConfig` 本身是逐个 `@FeignClient` 子上下文里的配置类，**不在主容器中**。它注册的 `RequestInterceptor` / `ErrorDecoder` / `Retryer` 只作用于挂了它的客户端。`ErrorDecoder` 与 `Retryer` 都带 `@ConditionalOnMissingBean(CURRENT)`：在同一 `@FeignClient(configuration = ...)` 里声明同类型 Bean 即可接管，自定义配置类要排在 `FeignClientConfig` **之前**。
+
+### 3.5 完整示例工程
+
+`feign-auth-test-boot2` 与 `feign-auth-test-boot3` 是可运行的 Spring Boot 使用示例（只有测试代码，不发布）：前者锁定 Boot 2.7.18 + Spring Cloud 2021.0.8，后者锁定 Boot 3.2.4 + Spring Cloud 2023.0.1。示例包含一个 `@SpringBootApplication`、一组 `@FeignClient(configuration = FeignClientConfig.class)` 客户端，以及覆盖多场景的 `application.yml`；第三方端点由内置的 `MockPlatform`（`com.sun.net.httpserver`）模拟，不依赖外网。
+
+覆盖场景：
+
+- **OAuth2**：默认 POST JSON、表单编码 + 自定义字段名（`appId`/`appSecret`）、GET + 查询串凭据、Basic 取号、嵌套 `token-field`、多 Client 按路径前缀路由与默认 Client
+- **API Key**：自定义头名与前缀；同 base-url 的「最长前缀 + 兜底」；同 host 混合 API Key 与 OAuth2
+- **Header**：静态 `request-headers`、业务请求 `HeaderCustomizer`（签名）、取号请求 `HeaderCustomizer`
+- **令牌生命周期**：缓存复用、过期驱逐 + GET 重放、写请求不重放、响应体业务状态码识别过期、30 秒驱逐冷却
+- **其他**：并发下只取一次号、404/500 映射为 `FeignAuthTokenException`、未匹配快速失败与 `fail-on-no-match=false` 放行、data-redis 缺省时仍用本地缓存
+- **Redis**（需真实 Redis，由 `-Dfeign-auth.test.redis-port` 开关）：共享令牌与锁释放
+
+运行方式（工程根目录）：
+
+```bash
+mvn -pl feign-auth-test-boot2 -am test
+JAVA_HOME=<JDK 17 路径> mvn -pl feign-auth-test-boot3 -am test
+```
 
 ---
 
@@ -2165,7 +2188,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 11. **服务发现（负载均衡名）通常无法匹配**：匹配依赖 target 的真实 scheme/host/port，请显式给 `url` 或接受 `fail-on-no-match` 的放行语义。
 12. **`token-field` 只支持对象键路径**，不支持数组下标。
 13. **`@FeignClient` 的 `name` 与配置中的服务名无绑定**：服务名只用于配置引用、缓存键、日志与定制器。
-14. **2.0.0 的兼容范围**：Spring Boot 2.2.x ~ 3.5.x（Boot 3 需 JDK 17）；CI 验证到 3.2.4。
+14. **2.0.0 的兼容范围**：Spring Boot 2.2.x ~ 3.5.x（Boot 3 需 JDK 17）；CI 矩阵逐个小版本验证（JDK 8 下 Boot 2.2–2.7，JDK 17 下 Boot 3.0–3.5）。
 
 ---
 

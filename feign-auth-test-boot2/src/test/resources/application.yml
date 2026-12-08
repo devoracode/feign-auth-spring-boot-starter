@@ -1,0 +1,152 @@
+# 完整使用示例：多服务、多认证方式、多凭证路由、静态/动态 Header 与自定义 IdP 协议。
+# 所有第三方端点都指向本模块内置的 MockPlatform（compat.origin 由测试动态注入）。
+spring:
+  application:
+    name: feign-auth-compat-example
+
+feign-auth:
+  fail-on-no-match: true
+  cache:
+    provider: local
+  http:
+    connect-timeout: 2s
+    connection-request-timeout: 2s
+    socket-timeout: 5s
+
+  services:
+
+    # OAuth2：默认 POST JSON、Bearer 前缀、静态 Header；另由 ExampleHeaderConfig 注入动态签名
+    order:
+      base-url: ${compat.origin}/order
+      auth:
+        type: oauth2
+        token-url: ${compat.origin}/oauth/order
+        token-header: Authorization
+        token-prefix: "Bearer "
+        request-headers:
+          X-App-Id: order-portal
+        clients:
+          - id: order-client
+            secret: order-secret
+
+    # OAuth2：表单编码取号 + 自定义字段名 + 多 Client 按路径前缀路由（含默认 Client）
+    catalog:
+      base-url: ${compat.origin}/catalog
+      auth:
+        type: oauth2
+        token-url: ${compat.origin}/oauth/catalog
+        token-request-headers:
+          Content-Type: application/x-www-form-urlencoded
+        request-fields:
+          client-id: appId
+          client-secret: appSecret
+        clients:
+          - id: event
+            secret: event-secret
+            path-prefixes: [/event]
+          - id: telemetry
+            secret: telemetry-secret
+            path-prefixes: [/telemetry]
+          - id: default
+            secret: default-secret
+
+    # OAuth2：GET 取号且凭据放查询串（老 IdP），默认 x-token 头
+    legacy:
+      base-url: ${compat.origin}/legacy
+      auth:
+        type: oauth2
+        token-url: ${compat.origin}/oauth/legacy
+        method: get
+        client-authentication: parameters
+        clients:
+          - id: legacy-client
+            secret: legacy-secret
+
+    # OAuth2：Basic 取号 + 嵌套令牌字段 + 显式 TTL
+    nested:
+      base-url: ${compat.origin}/nested
+      auth:
+        type: oauth2
+        token-url: ${compat.origin}/oauth/nested
+        client-authentication: basic
+        token-field: data.accessToken
+        token-expires-in-seconds: 7200
+        clients:
+          - id: nested-client
+            secret: nested-secret
+
+    # OAuth2：业务状态码识别过期（HTTP 400 + {"code":10001}）
+    biz:
+      base-url: ${compat.origin}/biz
+      auth:
+        type: oauth2
+        token-url: ${compat.origin}/oauth/biz
+        response-status-field: code
+        expired-token-statuses: [401, 10001]
+        clients:
+          - id: biz-client
+            secret: biz-secret
+
+    # OAuth2：慢取号，用于验证并发下只取一次号
+    slow:
+      base-url: ${compat.origin}/slow
+      auth:
+        type: oauth2
+        token-url: ${compat.origin}/oauth/slow
+        clients:
+          - id: slow-client
+            secret: slow-secret
+
+    # OAuth2：用于验证写请求不重放与 30 秒驱逐冷却
+    write:
+      base-url: ${compat.origin}/write
+      auth:
+        type: oauth2
+        token-url: ${compat.origin}/oauth/write
+        clients:
+          - id: write-client
+            secret: write-secret
+
+    cooldown:
+      base-url: ${compat.origin}/cooldown
+      auth:
+        type: oauth2
+        token-url: ${compat.origin}/oauth/cooldown
+        clients:
+          - id: cooldown-client
+            secret: cooldown-secret
+
+    # API Key：同 base-url 下按路径前缀匹配 + 兜底
+    console-orders:
+      base-url: ${compat.origin}/console/auth-orders
+      auth:
+        type: api-key
+        header-name: X-Api-Key
+        token-prefix: "Key "
+        value: sk-orders
+        path-prefixes: [/orders]
+
+    console-default:
+      base-url: ${compat.origin}/console/auth-orders
+      auth:
+        type: api-key
+        header-name: X-Api-Key
+        value: sk-default
+
+    # 同 host 混合认证：/partner/public/** 走 API Key，更具体的 /partner/client/** 走 OAuth2
+    partner-public:
+      base-url: ${compat.origin}/partner
+      auth:
+        type: api-key
+        header-name: X-Api-Key
+        value: sk-public
+        path-prefixes: [/public]
+
+    partner-api:
+      base-url: ${compat.origin}/partner/client
+      auth:
+        type: oauth2
+        token-url: ${compat.origin}/oauth/partner
+        clients:
+          - id: partner-client
+            secret: partner-secret

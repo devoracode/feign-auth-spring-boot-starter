@@ -35,9 +35,14 @@ jobs:
       run: mvn --batch-mode clean
 
     - name: Publish to Maven Central
+      # 多模块：只发布 feign-auth-core 与 feign-auth-spring-boot-starter，
+      # -am 会自动带上根 POM（子模块的 parent，必须一并上传）；
+      # 两个 feign-auth-test-* 兼容模块不进 reactor（JDK 8 下 boot3-tests profile 也不会激活）。
       # 发布专属插件（sources/javadoc jar、GPG 签名、Central 上传）都在 release profile 里，
       # 不带 -Prelease 就只会 build 出未签名的裸 jar 并上传失败
-      run: mvn --batch-mode deploy -DskipTests -Prelease
+      run: >
+        mvn --batch-mode --no-transfer-progress deploy -DskipTests -Prelease
+        -pl feign-auth-core,feign-auth-spring-boot-starter -am
       env:
         CENTRAL_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
         CENTRAL_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}

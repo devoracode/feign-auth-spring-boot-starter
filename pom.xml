@@ -5,13 +5,19 @@
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>io.github.devoracode</groupId>
-    <artifactId>feign-auth-spring-boot-starter</artifactId>
+    <artifactId>feign-auth</artifactId>
     <version>2.1.0-SNAPSHOT</version>
-    <packaging>jar</packaging>
+    <packaging>pom</packaging>
 
-    <name>feign-auth-spring-boot-starter</name>
-    <description>Spring Boot Starter for multi-service auth injection in OpenFeign</description>
+    <name>feign-auth</name>
+    <description>Spring Boot starter for multi-service auth injection in OpenFeign</description>
     <url>https://github.com/devoracode/feign-auth-spring-boot-starter</url>
+
+    <modules>
+        <module>feign-auth-core</module>
+        <module>feign-auth-spring-boot-starter</module>
+        <module>feign-auth-test-boot2</module>
+    </modules>
 
     <properties>
         <java.version>1.8</java.version>
@@ -23,6 +29,9 @@
         <feign.version>10.7.4</feign.version>
         <!-- Boot 3 的 BOM 只管理 httpclient5，4.x 需自行锁定 -->
         <httpclient.version>4.5.14</httpclient.version>
+        <!-- 聚合 POM 与测试模块不发布 sources/javadoc，只有两个发布模块显式关闭跳过 -->
+        <maven.source.skip>true</maven.source.skip>
+        <maven.javadoc.skip>true</maven.javadoc.skip>
     </properties>
 
     <dependencyManagement>
@@ -36,61 +45,6 @@
             </dependency>
         </dependencies>
     </dependencyManagement>
-
-    <dependencies>
-        <dependency>
-            <groupId>org.springframework</groupId>
-            <artifactId>spring-web</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.commons</groupId>
-            <artifactId>commons-lang3</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.slf4j</groupId>
-            <artifactId>slf4j-api</artifactId>
-        </dependency>
-        <!-- 版本必须写：Boot BOM 不管理 feign-core，缺版本无法解析。
-             设为 optional 不向下游传递，避免把编译基线的 feign 版本强推给 Boot 3 应用；
-             使用方由自己的 Spring Cloud BOM / spring-cloud-starter-openfeign 提供 -->
-        <dependency>
-            <groupId>io.github.openfeign</groupId>
-            <artifactId>feign-core</artifactId>
-            <version>${feign.version}</version>
-            <optional>true</optional>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-configuration-processor</artifactId>
-            <optional>true</optional>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.httpcomponents</groupId>
-            <artifactId>httpclient</artifactId>
-            <version>${httpclient.version}</version>
-        </dependency>
-        <!-- 令牌缓存选 redis 时才需要：设为 optional，不把这个 starter 强塞给只用本地缓存的下游 -->
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-data-redis</artifactId>
-            <optional>true</optional>
-        </dependency>
-        <dependency>
-            <groupId>org.projectlombok</groupId>
-            <artifactId>lombok</artifactId>
-            <version>${lombok.version}</version>
-            <scope>provided</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-test</artifactId>
-            <scope>test</scope>
-        </dependency>
-    </dependencies>
 
     <build>
         <plugins>
@@ -139,10 +93,21 @@
         </plugins>
     </build>
 
-    <!-- 发布专属插件收在 release 里：sources/javadoc jar、GPG 签名与 Central 上传只在
-         CI 的 mvn deploy -Prelease 下参与，本地 compile/package/install 不再需要密钥，
-         也不会被 javadoc doclint 卡住。发布产物与拆分前完全一致 -->
     <profiles>
+        <!-- Boot 3 要求 JDK 17：JDK 8 的构建自动跳过该模块 -->
+        <profile>
+            <id>boot3-tests</id>
+            <activation>
+                <jdk>[17,)</jdk>
+            </activation>
+            <modules>
+                <module>feign-auth-test-boot3</module>
+            </modules>
+        </profile>
+
+        <!-- 发布专属插件收在 release 里：sources/javadoc jar、GPG 签名与 Central 上传只在
+             CI 的 mvn deploy -Prelease 下参与，本地 compile/package/install 不再需要密钥，
+             也不会被 javadoc doclint 卡住 -->
         <profile>
             <id>release</id>
             <build>
@@ -214,6 +179,7 @@
             </build>
         </profile>
     </profiles>
+
     <!-- Required: license -->
     <licenses>
         <license>

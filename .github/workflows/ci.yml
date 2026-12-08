@@ -14,25 +14,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: tests (JDK ${{ matrix.java }}, Boot ${{ matrix.boot }}, Feign ${{ matrix.feign }})
+  # 仓库默认组合：测试模块 POM 里锁定的 Boot 版本（2.7.18 / 3.2.4），跑全部编译与单元测试
+  default:
+    name: default build (JDK 17)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - java: '8'
-            boot: '2.2.5.RELEASE'
-            feign: '10.7.4'
-          - java: '8'
-            boot: '2.7.18'
-            feign: '11.10'
-          - java: '17'
-            boot: '2.7.18'
-            feign: '11.10'
-          - java: '17'
-            boot: '3.2.4'
-            feign: '13.6'
     services:
       redis:
         image: redis:7.2-alpine
@@ -45,24 +30,127 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - name: Set up JDK ${{ matrix.java }}
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: ${{ matrix.java }}
+          java-version: '17'
           distribution: temurin
           cache: maven
       - name: Show build environment
         run: |
           java -version
           mvn -version
-      # 只跑到 test：maven-gpg-plugin 的 sign-artifacts 绑在 verify 阶段，
-      # 跑 verify/package 会要求签名密钥
       - name: Run tests
         env:
           REDIS_PORT: ${{ job.services.redis.ports[6379] }}
         run: |
           : "${REDIS_PORT:?Redis service port is required}"
           mvn --batch-mode --no-transfer-progress clean test \
-            "-Dspring-boot.version=${{ matrix.boot }}" \
-            "-Dfeign.version=${{ matrix.feign }}" \
+            "-Dfeign-auth.test.redis-port=$REDIS_PORT"
+
+  # Spring Boot 2.2 ~ 2.7 × JDK 8：只构建 boot2 兼容模块（-am 带出根 POM/core/starter），
+  # 用命令行属性覆盖模块 POM 里的 boot.version / spring-cloud.version
+  boot2:
+    name: Boot ${{ matrix.boot }} (JDK 8)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - boot: 2.2.13.RELEASE
+            spring-cloud: Hoxton.SR12
+          - boot: 2.3.12.RELEASE
+            spring-cloud: Hoxton.SR12
+          - boot: 2.4.13
+            spring-cloud: 2020.0.6
+          - boot: 2.5.15
+            spring-cloud: 2020.0.6
+          - boot: 2.6.15
+            spring-cloud: 2021.0.9
+          - boot: 2.7.18
+            spring-cloud: 2021.0.9
+    services:
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          java-version: '8'
+          distribution: temurin
+          cache: maven
+      - name: Show build environment
+        run: |
+          java -version
+          mvn -version
+      - name: Run tests
+        env:
+          REDIS_PORT: ${{ job.services.redis.ports[6379] }}
+        run: |
+          : "${REDIS_PORT:?Redis service port is required}"
+          mvn --batch-mode --no-transfer-progress clean test \
+            -pl feign-auth-test-boot2 -am \
+            "-Dboot.version=${{ matrix.boot }}" \
+            "-Dspring-cloud.version=${{ matrix.spring-cloud }}" \
+            "-Dfeign-auth.test.redis-port=$REDIS_PORT"
+
+  # Spring Boot 3.0 ~ 3.5 × JDK 17：只构建 boot3 兼容模块（boot3-tests profile 自动激活）
+  boot3:
+    name: Boot ${{ matrix.boot }} (JDK 17)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - boot: 3.0.13
+            spring-cloud: 2022.0.5
+          - boot: 3.1.12
+            spring-cloud: 2022.0.5
+          - boot: 3.2.12
+            spring-cloud: 2023.0.6
+          - boot: 3.3.13
+            spring-cloud: 2023.0.6
+          - boot: 3.4.13
+            spring-cloud: 2024.0.3
+          - boot: 3.5.16
+            spring-cloud: 2025.0.3
+    services:
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+          cache: maven
+      - name: Show build environment
+        run: |
+          java -version
+          mvn -version
+      - name: Run tests
+        env:
+          REDIS_PORT: ${{ job.services.redis.ports[6379] }}
+        run: |
+          : "${REDIS_PORT:?Redis service port is required}"
+          mvn --batch-mode --no-transfer-progress clean test \
+            -pl feign-auth-test-boot3 -am \
+            "-Dboot.version=${{ matrix.boot }}" \
+            "-Dspring-cloud.version=${{ matrix.spring-cloud }}" \
             "-Dfeign-auth.test.redis-port=$REDIS_PORT"
