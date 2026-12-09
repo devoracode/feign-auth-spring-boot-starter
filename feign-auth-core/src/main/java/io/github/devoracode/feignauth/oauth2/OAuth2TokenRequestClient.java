@@ -25,9 +25,11 @@ import org.springframework.util.Assert;
 
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.UnsupportedEncodingException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.net.SocketTimeoutException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
@@ -132,7 +134,7 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 			boolean credentialsInParameters) {
 		HttpHeaders headers = this.headerManager.buildTokenHeaders(serviceName, service, client, parameters);
 		if (!credentialsInParameters) {
-			applyClientSecretBasic(headers, serviceName, client);
+			applyClientSecretBasic(headers, client);
 		}
 
 		URI uri;
@@ -156,7 +158,7 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 			boolean credentialsInParameters) {
 		HttpHeaders headers = this.headerManager.buildTokenHeaders(serviceName, service, client, parameters);
 		if (!credentialsInParameters) {
-			applyClientSecretBasic(headers, serviceName, client);
+			applyClientSecretBasic(headers, client);
 		}
 
 		ContentType contentType = this.contentTypeResolver.resolve(headers);
@@ -187,27 +189,29 @@ public class OAuth2TokenRequestClient implements AutoCloseable {
 	}
 
 	/**
-	 * RFC 6749 §2.3.1 的 client_secret_basic：client_id:client_secret 按 UTF-8 编码后 Base64
-	 * （与请求体的编码口径一致）。使用方已在 token-request-headers / HeaderCustomizer 里配置了
-	 * Authorization 时以它为准，starter 不再代发凭证。
+	 * RFC 6749 §2.3.1 的 client_secret_basic：client_id 与 client_secret 分别按
+	 * application/x-www-form-urlencoded 和 UTF-8 编码，再以 id:secret 的形式 Base64。
+	 * 使用方已在 token-request-headers / HeaderCustomizer 里配置了 Authorization 时以它为准，
+	 * starter 不再代发凭证。
 	 */
-	private static void applyClientSecretBasic(HttpHeaders headers, String serviceName,
-			FeignAuthProperties.Client client) {
+	private static void applyClientSecretBasic(HttpHeaders headers, FeignAuthProperties.Client client) {
 		if (headers.containsKey(HttpHeaders.AUTHORIZATION)) {
 			if (log.isDebugEnabled()) {
 				log.debug("FeignAuth: token request has Authorization; credentials are not sent as params or Basic auth");
 			}
 			return;
 		}
+		headers.setBasicAuth(formEncode(client.getId()), formEncode(client.getSecret()),
+				StandardCharsets.UTF_8);
+	}
+
+	/** RFC 6749 §2.3.1 要求客户端凭证先按 application/x-www-form-urlencoded 编码。 */
+	private static String formEncode(String value) {
 		try {
-			headers.setBasicAuth(client.getId(), client.getSecret(), StandardCharsets.UTF_8);
+			return URLEncoder.encode(value, StandardCharsets.UTF_8.name());
 		}
-		catch (IllegalArgumentException ex) {
-			// Spring 的 setBasicAuth 拒绝含冒号的用户名（无法与 "id:secret" 的格式区分），
-			// 原样抛出会是一条没有配置键的 IllegalArgumentException
-			throw new FeignAuthConfigurationException("FeignAuth: client id of service '" + serviceName
-					+ "' cannot be used with client-authentication=basic (" + ex.getMessage()
-					+ "); fix the client id or switch to client-authentication: parameters");
+		catch (UnsupportedEncodingException ex) {
+			throw new IllegalStateException("UTF-8 charset is unavailable", ex);
 		}
 	}
 

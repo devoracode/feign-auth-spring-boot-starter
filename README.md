@@ -702,7 +702,7 @@ feign-auth:
 
 | 取值 | `method: get` | `method: post` |
 |---|---|---|
-| `auto`（默认） | `Authorization: Basic base64(id:secret)` | 凭证作为请求参数（请求体） |
+| `auto`（默认） | `Authorization: Basic base64(form(id):form(secret))` | 凭证作为请求参数（请求体） |
 | `basic` | `Authorization: Basic ...` | `Authorization: Basic ...` |
 | `parameters` | 凭证进查询串 | 凭证进请求体 |
 
@@ -713,7 +713,7 @@ feign-auth:
 ```text
 # method: get + auto（默认）
 GET /oauth/token?grant_type=client_credentials
-Authorization: Basic base64(<client_id>:<client_secret>)
+Authorization: Basic base64(form-encode(<client_id>):form-encode(<client_secret>))
 
 # method: get + client-authentication: parameters
 GET /oauth/token?grant_type=client_credentials&client_id=<客户端ID>&client_secret=<明文密钥>
@@ -728,7 +728,7 @@ Content-Type: application/json
 
 - 走 Basic 时只摘掉凭据两个字段（字段名取自 `request-fields`，改名后同样生效），`grant_type` 等其他参数照常发送。
 - 已经在 `token-request-headers` 或 `HeaderCustomizer` 里配置了 `Authorization` 时**以你的配置为准**：`feign-auth` 不代发凭据（此时凭据也不会出现在参数里），只在 DEBUG 记一条说明。`post` + `auto` 时凭证仍按参数发送，你设置的 `Authorization` 会原样带到取号请求上。
-- Basic 用 UTF-8 编码 `id:secret`（与请求体同口径）。`client_id` 含冒号导致无法构造 Basic 时，抛 `FeignAuthConfigurationException` 并点名该服务，提示改 `client_id` 或退回 `client-authentication: parameters`。
+- Basic 按 RFC 6749 §2.3.1 先将 `client_id` 与 `client_secret` 分别做 UTF-8 `application/x-www-form-urlencoded` 编码，再以 `form(id):form(secret)` 的形式做 Base64；空格编码为 `+`，加号、百分号和冒号编码为 `%2B`、`%25`、`%3A`。
 - 显式选择 `parameters` 且 `method: get` 时，凭据会重新回到 URL 中：`feign-auth` 不拦阻，但每次取号记一条 WARN 说明泄露面，便于定位配置来源。
 
 ### 6.3 令牌请求体编码
@@ -2066,7 +2066,6 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `Invalid Content-Type in token-request-headers: '...'` | Content-Type 无法解析 | 修正值 |
 | `Unsupported OAuth2 token request Content-Type: '...'` | 不是 JSON 族或表单 | 只支持这两类 |
 | `Unsupported OAuth2 token method: ...` | `method` 不是 get/post | 修正 |
-| `FeignAuth: client id of service '...' cannot be used with client-authentication=basic` | client id 含冒号 | 改 id 或改 `parameters` |
 | `Failed to acquire lock for key: ...` | 锁等待超过 `lock-wait-timeout`（本地锁固定 10 秒）、达到 `lock-max-retries`，或取锁阶段的 Redis 故障（看 cause） | 检查是否有长事务占锁/Redis 故障，必要时调大 Redis 锁等待上限 |
 | `FeignAuth: token eviction failed for service='...'` | Redis 驱逐异常 | 看 cause |
 | `Service config not found: <name>` | 内部服务名与配置对不上 | 检查服务名拼写 |
@@ -2273,7 +2272,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | IdP | Identity Provider，发令牌的那台服务器（`token-url` 指向它） | [6](#6-认证方式) |
 | `access_token` / 令牌 | IdP 发给你的访问凭证，有效期内可重复使用，过期后要重新取 | [6.5](#65-token-响应解析) |
 | `client_id` / `client_secret` | 应用的身份与密码，用来换令牌；配在 `auth.clients[]` 下 | [5.5](#55-authclients) |
-| Basic 认证 | 把 `client_id:client_secret` 做 Base64 后放进 `Authorization` 头，而不是放进请求体 | [6.2](#62-客户端认证方式client-authentication) |
+| Basic 认证 | 将分别做表单编码的 `client_id:client_secret` 做 Base64 后放进 `Authorization` 头，而不是放进请求体 | [6.2](#62-客户端认证方式client-authentication) |
 | TTL | 令牌还能活多少秒；`feign-auth` 用它决定缓存过期时间 | [6.5](#65-token-响应解析) |
 | Header | HTTP 请求头，键值对；对端靠它认令牌 | [8](#8-header-注入) |
 | authority / `baseUrl` | URL 里的 `scheme://host:port` 部分。`feign-auth` 用它认服务，`base-url` 上的路径另作前缀用 | [7.1](#71-匹配算法) |

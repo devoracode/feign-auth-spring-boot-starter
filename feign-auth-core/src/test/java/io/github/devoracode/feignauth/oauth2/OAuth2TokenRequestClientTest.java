@@ -24,6 +24,8 @@ import org.apache.http.protocol.HttpContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
@@ -573,19 +575,25 @@ class OAuth2TokenRequestClientTest {
 		}
 	}
 
-	@Test
-	void clientIdWithColonFailsFastNamingTheServiceAndTheWayOut() {
-		// Spring 的 setBasicAuth 拒绝含冒号的用户名（实测消息为 "Username must not contain a colon"），
-		// 裸 IllegalArgumentException 里没有服务名、也看不出是认证方式的问题
+	@ParameterizedTest
+	@ValueSource(strings = {"get", "post"})
+	void basicModeFormEncodesClientCredentialsBeforeBase64(String method) {
+		AtomicReference<RecordedRequest> recorded = recordTokenRequests();
 		FeignAuthProperties.Service service = service(this.tokenUrl);
-		service.getAuth().setMethod("get");
+		service.getAuth().setMethod(method);
+		service.getAuth().setClientAuthentication("basic");
 		FeignAuthProperties.Client client = clientCredentials();
-		client.setId("id:with-colon");
+		client.setId("id:with+colon and%percent");
+		client.setSecret("sëcret:with space+and%percent&value");
 
-		assertThatThrownBy(() -> createClient(new FeignAuthProperties.Http()).requestToken("ast", service, client))
-				.isInstanceOf(FeignAuthConfigurationException.class)
-				.hasMessageContaining("ast")
-				.hasMessageContaining("client-authentication");
+		createClient(new FeignAuthProperties.Http()).requestToken("svc", service, client);
+
+		String authorization = recorded.get().authorization;
+		assertThat(authorization).startsWith("Basic ");
+		String encodedCredentials = authorization.substring("Basic ".length());
+		assertThat(new String(java.util.Base64.getDecoder().decode(encodedCredentials), StandardCharsets.UTF_8))
+				.isEqualTo("id%3Awith%2Bcolon+and%25percent:"
+						+ "s%C3%ABcret%3Awith+space%2Band%25percent%26value");
 	}
 
 	@Test
