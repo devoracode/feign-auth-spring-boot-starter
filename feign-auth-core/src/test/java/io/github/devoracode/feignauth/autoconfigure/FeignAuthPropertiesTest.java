@@ -4,6 +4,8 @@ import ch.qos.logback.classic.Level;
 import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.feign.LogCaptures;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
@@ -518,6 +520,15 @@ class FeignAuthPropertiesTest {
 		})::afterPropertiesSet)
 				.isInstanceOf(FeignAuthConfigurationException.class)
 				.hasMessageContaining("feign-auth.services.order.auth.clients[0].path-prefixes");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"?tenant=orders", "/?tenant=orders", "//"})
+	void pathPrefixWithoutPathSegmentIsRejectedAtStartup(String prefix) {
+		assertThatThrownBy(propertiesWithAuth(auth -> auth.getPathPrefixes().add(prefix))::afterPropertiesSet)
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.services.order.auth.path-prefixes")
+				.hasMessageContaining("must contain a path segment");
 	}
 
 	@Test

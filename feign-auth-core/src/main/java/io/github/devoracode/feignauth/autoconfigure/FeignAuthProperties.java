@@ -204,6 +204,7 @@ public class FeignAuthProperties implements InitializingBean {
     /**
      * 空白前缀 normalize 后落进 {@code "/"} 兜底分支：一条笔误的空串会让该凭证悄悄匹配所有路径，
      * 等于扩大了凭证的使用范围，故在启动期点名拦住。null 元素同样落进兜底分支，一并拒绝；
+     * 只有 query、重复斜杠等缺少实际路径段的前缀也会归一化成根路径，同样拒绝。
      * 显式的 {@code "/"} 仍是文档声明的兜底写法。
      */
     private static void validatePathPrefixes(String key, List<String> prefixes) {
@@ -213,6 +214,9 @@ public class FeignAuthProperties implements InitializingBean {
         for (String prefix : prefixes) {
             if (prefix == null || StringUtils.isBlank(prefix)) {
                 throw invalid(key, prefix, "must not contain blank entries; use '/' to match all paths");
+            }
+            if (!"/".equals(prefix) && "/".equals(PathUtils.normalizeRequestPath(prefix))) {
+                throw invalid(key, prefix, "must contain a path segment; use '/' to match all paths");
             }
         }
     }

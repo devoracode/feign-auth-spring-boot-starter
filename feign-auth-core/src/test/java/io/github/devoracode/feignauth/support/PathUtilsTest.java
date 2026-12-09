@@ -45,6 +45,14 @@ class PathUtilsTest {
 	}
 
 	@Test
+	void onlyExplicitRootPrefixMatchesEveryPath() {
+		assertThat(PathUtils.bestPrefixMatchLength(Collections.singletonList("/"), "/api/v1")).isEqualTo(1);
+		assertThat(PathUtils.bestPrefixMatchLength(Collections.singletonList("?tenant=orders"), "/api/v1")).isZero();
+		assertThat(PathUtils.bestPrefixMatchLength(Collections.singletonList("/?tenant=orders"), "/api/v1")).isZero();
+		assertThat(PathUtils.bestPrefixMatchLength(Collections.singletonList("//"), "/api/v1")).isZero();
+	}
+
+	@Test
 	void collapsesRepeatedSlashesAndDropsTrailingSlashForMatching() {
 		assertThat(PathUtils.normalizeRequestPath("/api//measure/read/1")).isEqualTo("/api/measure/read/1");
 		assertThat(PathUtils.normalizeRequestPath("/api/measure/")).isEqualTo("/api/measure");

@@ -304,8 +304,8 @@ public final class PathUtils {
 		for (String prefix : prefixes) {
 			String normalizedPrefix = StringUtils.stripEnd(normalizePath(prefix), "/");
 			if (StringUtils.isBlank(normalizedPrefix)) {
-				// 前缀 "/" 可匹配根路径下的全部请求；保留其长度为 1 的旧语义
-				if (requestPath.startsWith("/")) {
+				// 只有显式 "/" 是全路径兜底；空白、纯 query、重复斜杠不能退化成通配。
+				if ("/".equals(prefix) && requestPath.startsWith("/")) {
 					best = Math.max(best, 1);
 				}
 				continue;

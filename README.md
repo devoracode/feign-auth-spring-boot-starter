@@ -837,6 +837,7 @@ feign-auth:
 - 请求命中时直接注入 `header-name: token-prefix + value`。
 - `value` 为空白时请求期抛 `FeignAuthConfigurationException: API key value is required for service: <name>`。
 - `path-prefixes` 为空 → 该服务是其 base-url 下的**兜底**；非空 → 只在这些前缀下生效。
+- `path-prefixes` 的每一项必须包含实际路径段；只有显式的 `/` 表示全路径兜底。只含 query（如 `?tenant=orders`）、`/?tenant=orders` 或 `//` 会因缺少路径段而在启动期被拒绝。
 - API Key 不涉及取号、缓存、锁、过期判定；相关配置对它无意义。
 
 ---
