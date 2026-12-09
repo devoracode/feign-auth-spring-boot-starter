@@ -405,6 +405,28 @@ class FeignAuthStatusMessageTest {
 	}
 
 	@Test
+	void fractionalAndOutOfRangeNumericStatusesCannotEvictTheToken() {
+		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
+		service.getAuth().setResponseStatusField("code");
+		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
+		when(tokenFetcher.invalidateToken(anyString(), anyString(), any()))
+				.thenReturn(TokenFetcher.EvictionOutcome.EVICTED);
+		FeignAuthStatusHandler handler = handler("measure", service, tokenFetcher);
+
+		for (String body : Arrays.asList("{\"code\":401.5}", "{\"code\":4294967717}",
+				"{\"code\":2147483648}", "{\"code\":-2147483649}")) {
+			Response response = responseWithToken(500, BASE_URL + MEASURE_PATH, "x-token", "used-token")
+					.toBuilder().body(body, StandardCharsets.UTF_8).build();
+
+			Exception exception = handler.handle("MeasureClient#get", response);
+
+			assertThat(exception).as(body).isInstanceOf(FeignAuthTokenException.class);
+			assertThat(exception instanceof RetryableException).as(body).isFalse();
+		}
+		verifyNoInteractions(tokenFetcher);
+	}
+
+	@Test
 	void oversizedBodyCannotEvictTokenEvenWhenItsPrefixContainsAnExpiredStatus() {
 		FeignAuthProperties.Service service = oauth2Service("measure", BASE_URL, "/api/measure");
 		service.getAuth().setResponseStatusField("code");

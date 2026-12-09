@@ -175,7 +175,7 @@ final class FeignAuthStatusHandler {
 		return null;
 	}
 
-	/** 沿点分隔的字段路径读取数字或可解析的整数字符串，字段缺失或解析失败时返回 {@code null}。 */
+	/** 沿点分隔的字段路径读取整数或可解析的整数字符串，字段缺失或解析失败时返回 {@code null}。 */
 	private Integer parseJsonField(String jsonBody, String fieldPath) {
 		if (StringUtils.isBlank(jsonBody) || StringUtils.isBlank(fieldPath)) {
 			return null;
@@ -184,8 +184,8 @@ final class FeignAuthStatusHandler {
 		try {
 			JsonNode current = JsonUtils.findPath(jsonBody, fieldPath);
 			if (current != null && !current.isNull()) {
-				if (current.isNumber()) {
-					return current.asInt();
+				if (current.isIntegralNumber() && current.canConvertToInt()) {
+					return current.intValue();
 				} else if (current.isTextual()) {
 					return Integer.parseInt(current.asText());
 				}
