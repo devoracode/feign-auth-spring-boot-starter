@@ -7,7 +7,11 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.BeanFactory;
+import org.springframework.beans.factory.BeanFactoryAware;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.SearchStrategy;
 import org.springframework.context.annotation.Bean;
@@ -22,7 +26,7 @@ import org.springframework.util.Assert;
  */
 @Configuration(proxyBeanMethods = false)
 @Slf4j
-public class FeignClientConfig {
+public class FeignClientConfig implements BeanFactoryAware {
 
 	private final ServiceMatcher serviceMatcher;
 
@@ -32,7 +36,7 @@ public class FeignClientConfig {
 
 	private final FeignAuthProperties properties;
 
-	private final ObjectProvider<Retryer> retryerProvider;
+	private ObjectProvider<Retryer> retryerProvider;
 
 	public FeignClientConfig(ServiceMatcher serviceMatcher, ObjectProvider<TokenFetcher> tokenFetcherProvider,
 	                         HeaderManager headerManager, ObjectProvider<Retryer> retryerProvider,
@@ -47,6 +51,12 @@ public class FeignClientConfig {
 		this.headerManager = headerManager;
 		this.retryerProvider = retryerProvider;
 		this.properties = properties;
+	}
+
+	@Override
+	public void setBeanFactory(BeanFactory beanFactory) {
+		// 从当前容器查找 Retryer，包含本配置类声明的 Bean。
+		this.retryerProvider = beanFactory.getBeanProvider(Retryer.class);
 	}
 
 	/**
@@ -73,8 +83,12 @@ public class FeignClientConfig {
 	@Bean
 	@ConditionalOnMissingBean(value = ErrorDecoder.class, search = SearchStrategy.CURRENT)
 	public ErrorDecoder feignAuthErrorDecoder() {
-		warnIfRetryerReplaced();
 		return new FeignAuthErrorDecoder(this.serviceMatcher, this.tokenFetcherProvider.getIfAvailable());
+	}
+
+	@Bean
+	SmartInitializingSingleton feignAuthRetryerWarning() {
+		return this::warnIfRetryerReplaced;
 	}
 
 	/**
@@ -85,7 +99,7 @@ public class FeignClientConfig {
 	 * 不代替使用方做决定：显式声明自己的 {@code Retryer} 本身就是一种接管。
 	 */
 	private void warnIfRetryerReplaced() {
-		Retryer retryer = this.retryerProvider.getIfAvailable();
+		Retryer retryer = this.retryerProvider.getIfUnique();
 		if (retryer == null || retryer instanceof SafeMethodRetryer) {
 			return;
 		}
@@ -94,14 +108,26 @@ public class FeignClientConfig {
 				+ "若这是有意为之可忽略本条", retryer.getClass().getName());
 	}
 
+	/** 让唯一的客户端 Retryer 优先参与 Feign Builder 注入，并保留同一容器多个候选的解析规则。 */
+	@Bean
+	static BeanFactoryPostProcessor feignAuthClientRetryerPriority() {
+		return beanFactory -> {
+			if (beanFactory.getParentBeanFactory() == null) {
+				return;
+			}
+			String[] localRetryers = beanFactory.getBeanNamesForType(Retryer.class, true, false);
+			if (localRetryers.length == 1 && beanFactory.containsBeanDefinition(localRetryers[0])) {
+				beanFactory.getBeanDefinition(localRetryers[0]).setPrimary(true);
+			}
+		};
+	}
+
 	/**
 	 * 创建默认重试器，只允许 GET、HEAD、OPTIONS 各重放至多一次。
 	 *
-	 * <p>条件只查**当前客户端子上下文**（{@code search = CURRENT}）：应用上下文里若存在
-	 * 自己的 {@code Retryer} Bean，它仍会治理别的 Feign 客户端，但**不再顶掉**本 starter 的
-	 * 安全默认——否则一个与本 starter 无关的全局重试器就会静默地让写请求被重放。
-	 * 要为某个客户端改用自己的重试策略，把 {@code Retryer} 声明在该客户端的
-	 * {@code @FeignClient(configuration = ...)} 里即可。
+	 * <p>条件只查当前客户端子上下文（{@code search = CURRENT}）。唯一的客户端
+	 * {@code Retryer} 优先于应用上下文中的 {@code Retryer}。要为某个客户端改用自己的
+	 * 重试策略，把 {@code Retryer} 声明在该客户端的 {@code @FeignClient(configuration = ...)} 里即可。
 	 *
 	 * <p>例：{@code Feign.builder().retryer(config.feignAuthRetryer())}。
 	 * @return 默认重试器

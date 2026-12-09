@@ -1,6 +1,7 @@
 package io.github.devoracode.feignauth.compat;
 
 import feign.RetryableException;
+import feign.Retryer;
 import io.github.devoracode.feignauth.compat.client.BizClient;
 import io.github.devoracode.feignauth.compat.client.CooldownClient;
 import io.github.devoracode.feignauth.compat.client.OrderClient;
@@ -11,6 +12,9 @@ import io.github.devoracode.feignauth.compat.support.MockPlatform.Captured;
 import io.github.devoracode.feignauth.exception.FeignAuthTokenException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,6 +32,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * @author devoracode
  */
+@Import(ResilienceScenariosTest.GlobalRetryerConfiguration.class)
 class ResilienceScenariosTest extends AbstractCompatTest {
 
 	@Autowired
@@ -46,7 +51,7 @@ class ResilienceScenariosTest extends AbstractCompatTest {
 	private CooldownClient cooldownClient;
 
 	@Test
-	void expiredTokenIsRefreshedAndGetRequestIsReplayed() {
+	void expiredTokenIsRefreshedAndGetRequestIsReplayedDespiteGlobalRetryer() {
 		assertThat(this.orderClient.items()).isEqualTo("ok");
 		MockPlatform.revokeOrderToken();
 
@@ -143,6 +148,15 @@ class ResilienceScenariosTest extends AbstractCompatTest {
 		assertThatThrownBy(this.cooldownClient::read)
 				.isInstanceOf(FeignAuthTokenException.class)
 				.hasMessageContaining("cooldown");
+	}
+
+	@TestConfiguration(proxyBeanMethods = false)
+	static class GlobalRetryerConfiguration {
+
+		@Bean
+		Retryer applicationWideRetryer() {
+			return Retryer.NEVER_RETRY;
+		}
 	}
 
 }

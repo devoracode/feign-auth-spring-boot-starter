@@ -9,6 +9,8 @@ import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
@@ -264,25 +266,25 @@ class FeignClientConfigTest {
 
 	@Test
 	void configurationClassListedAfterDefaultLeavesTwoRetryerCandidates() {
-		// 顺序写反：FeignClientConfig 先处理 → 内置重试器已注册，自定义配置类随后再注册一个 →
-		// 上下文里出现两个 Retryer，按类型查找直接失败（快速失败，而不是悄悄用错哪一个）
-		AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
-		context.registerBean(FeignAuthProperties.class, () -> new FeignAuthProperties());
-		context.registerBean(ServiceMatcher.class,
-				() -> new ServiceMatcher(context.getBean(FeignAuthProperties.class)));
-		context.registerBean(HeaderManager.class, () -> new HeaderManager());
-		context.registerBean(TokenFetcher.class, () -> mock(TokenFetcher.class));
-		context.register(FeignClientConfig.class);
-		context.register(CustomRetryerConfig.class);
-		context.refresh();
+		// 配置顺序写反会注册两个子容器候选，存在全局 Retryer 时同样应报告歧义。
+		try (AnnotationConfigApplicationContext parent = new AnnotationConfigApplicationContext();
+				AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+			parent.registerBean("globalRetryer", Retryer.class, () -> Retryer.NEVER_RETRY);
+			parent.refresh();
 
-		try {
+			context.setParent(parent);
+			context.registerBean(FeignAuthProperties.class, FeignAuthProperties::new);
+			context.registerBean(ServiceMatcher.class,
+					() -> new ServiceMatcher(context.getBean(FeignAuthProperties.class)));
+			context.registerBean(HeaderManager.class, () -> new HeaderManager());
+			context.registerBean(TokenFetcher.class, () -> mock(TokenFetcher.class));
+			context.register(FeignClientConfig.class);
+			context.register(CustomRetryerConfig.class);
+			context.refresh();
+
 			assertThat(context.getBeansOfType(Retryer.class).values()).hasSize(2);
 			assertThatThrownBy(() -> context.getBean(Retryer.class))
 					.isInstanceOf(org.springframework.beans.factory.NoUniqueBeanDefinitionException.class);
-		}
-		finally {
-			context.close();
 		}
 	}
 
@@ -317,35 +319,36 @@ class FeignClientConfigTest {
 	}
 
 	@Test
-	void parentContextRetryerDoesNotReplaceSafeDefault() {
-		// 应用上下文里的 Retryer 治理的是别的 Feign 客户端，不得静默顶掉本 starter 的安全默认：
-		// 顶掉了就意味着写请求会被重放（重复下单、重复支付）
-		Retryer custom = customRetryer();
-		AnnotationConfigApplicationContext parent = new AnnotationConfigApplicationContext();
-		parent.registerBean(Retryer.class, () -> custom);
-		parent.refresh();
+	void parentContextRetryersDoNotReplaceSafeDefault() {
+		try (AnnotationConfigApplicationContext parent = new AnnotationConfigApplicationContext();
+				AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+			parent.registerBean("firstGlobalRetryer", Retryer.class, FeignClientConfigTest::customRetryer);
+			parent.registerBean("secondGlobalRetryer", Retryer.class, () -> Retryer.NEVER_RETRY);
+			parent.refresh();
 
-		AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
-		context.setParent(parent);
-		FeignAuthProperties properties = new FeignAuthProperties();
-		context.registerBean(FeignAuthProperties.class, () -> properties);
-		context.registerBean(ServiceMatcher.class, () -> new ServiceMatcher(properties));
-		context.registerBean(HeaderManager.class, () -> new HeaderManager());
-		context.registerBean(TokenFetcher.class, () -> mock(TokenFetcher.class));
-		context.register(FeignClientConfig.class);
-		context.refresh();
+			context.setParent(parent);
+			FeignAuthProperties properties = new FeignAuthProperties();
+			context.registerBean(FeignAuthProperties.class, () -> properties);
+			context.registerBean(ServiceMatcher.class, () -> new ServiceMatcher(properties));
+			context.registerBean(HeaderManager.class, () -> new HeaderManager());
+			context.registerBean(TokenFetcher.class, () -> mock(TokenFetcher.class));
+			context.register(FeignClientConfig.class);
 
-		try {
-			assertThat(context.getBean(Retryer.class)).isInstanceOf(SafeMethodRetryer.class);
-		}
-		finally {
-			context.close();
-			parent.close();
+			LogCaptures logs = LogCaptures.attach(FeignClientConfig.class);
+			try {
+				context.refresh();
+				assertThat(context.getBean(Retryer.class)).isInstanceOf(SafeMethodRetryer.class);
+				assertThat(logs.contains(Level.WARN, "已顶替内置的 SafeMethodRetryer")).isFalse();
+			}
+			finally {
+				logs.detach();
+			}
 		}
 	}
 
-	@Test
-	void warnsWhenEffectiveRetryerIsNotTheSafeDefault() {
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void warnsForCustomRetryerWithEitherErrorDecoder(boolean customErrorDecoder) {
 		Retryer custom = customRetryer();
 		AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
 		FeignAuthProperties properties = new FeignAuthProperties();
@@ -354,6 +357,9 @@ class FeignClientConfigTest {
 		context.registerBean(HeaderManager.class, () -> new HeaderManager());
 		context.registerBean(Retryer.class, () -> custom);
 		context.registerBean(TokenFetcher.class, () -> mock(TokenFetcher.class));
+		if (customErrorDecoder) {
+			context.register(CustomErrorDecoderConfig.class);
+		}
 		context.register(FeignClientConfig.class);
 
 		LogCaptures logs = LogCaptures.attach(FeignClientConfig.class);
