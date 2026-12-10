@@ -10,11 +10,14 @@ import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.MutablePropertySources;
 import org.springframework.core.io.ClassPathResource;
 
 import java.time.Duration;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -85,6 +88,31 @@ class FeignAuthPropertiesTest {
 		properties.afterPropertiesSet();
 		assertThat(properties.getCache().getRedis().getLockMaxRetries()).isEqualTo(60);
 		assertThat(properties.getCache().getRedis().getLockTtlSeconds()).isEqualTo(30L);
+	}
+
+	@Test
+	void bindsPostQueryRetryPathPrefixes() {
+		MutablePropertySources propertySources = new MutablePropertySources();
+		Map<String, Object> values = new LinkedHashMap<>();
+		values.put("feign-auth.retry.post-query-path-prefixes", "/api/query,/api/search");
+		propertySources.addLast(new MapPropertySource("retry", values));
+
+		FeignAuthProperties properties = new Binder(ConfigurationPropertySources.from(propertySources))
+				.bind("feign-auth", Bindable.of(FeignAuthProperties.class))
+				.orElseThrow(IllegalStateException::new);
+
+		assertThat(properties.getRetry().getPostQueryPathPrefixes())
+				.containsExactly("/api/query", "/api/search");
+	}
+
+	@Test
+	void rejectsBlankPostQueryRetryPathPrefix() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getRetry().setPostQueryPathPrefixes(Collections.singletonList(" "));
+
+		assertThatThrownBy(properties::afterPropertiesSet)
+				.isInstanceOf(FeignAuthConfigurationException.class)
+				.hasMessageContaining("feign-auth.retry.post-query-path-prefixes");
 	}
 
 	@Test

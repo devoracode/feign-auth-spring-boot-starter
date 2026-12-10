@@ -36,6 +36,9 @@ public class FeignAuthProperties implements InitializingBean {
     /** 取号 HTTP 客户端配置。例：{@code properties.getHttp().setMaxTotal(100)}。 */
     private Http http = new Http();
 
+    /** 请求重试配置。例：{@code properties.getRetry().setPostQueryPathPrefixes(prefixes)}。 */
+    private Retry retry = new Retry();
+
     /** 未匹配服务时是否拒绝请求。例：{@code properties.setFailOnNoMatch(false); properties.isFailOnNoMatch();}。 */
     private boolean failOnNoMatch = true;
 
@@ -55,6 +58,7 @@ public class FeignAuthProperties implements InitializingBean {
     public void afterPropertiesSet() {
         validateHttp(this.getHttp());
         validateCacheProvider(this.getCache());
+        validateRetry(this.getRetry());
         if (isRedisProvider(this.getCache())) {
             validateRedis(this.getCache().getRedis());
         }
@@ -71,6 +75,11 @@ public class FeignAuthProperties implements InitializingBean {
         HttpTimeouts.requirePositive("feign-auth.http.socket-timeout", http.getSocketTimeout());
         requirePositive("feign-auth.http.max-total", http.getMaxTotal());
         requirePositive("feign-auth.http.default-max-per-route", http.getDefaultMaxPerRoute());
+    }
+
+    /** 校验 POST 查询重试白名单，空白项或缺少实际路径段的前缀会在启动期快速失败。 */
+    private static void validateRetry(Retry retry) {
+        validatePathPrefixes("feign-auth.retry.post-query-path-prefixes", retry.getPostQueryPathPrefixes());
     }
 
     /**
@@ -330,6 +339,15 @@ public class FeignAuthProperties implements InitializingBean {
     }
 
     /**
+     * 替换请求重试配置；传入 {@code null} 时恢复默认配置。
+     * <p>例：{@code properties.setRetry(new FeignAuthProperties.Retry())}。
+     * @param retry 请求重试配置，可为 {@code null}
+     */
+    public void setRetry(Retry retry) {
+        this.retry = retry == null ? new Retry() : retry;
+    }
+
+    /**
      * OAuth2 令牌请求内置 Apache HttpClient 的连接池与超时配置。
      */
     @Getter
@@ -353,6 +371,24 @@ public class FeignAuthProperties implements InitializingBean {
 
         /** 单路由连接上限。例：{@code http.setDefaultMaxPerRoute(20); http.getDefaultMaxPerRoute();}。 */
         private int defaultMaxPerRoute = 50;
+
+    }
+
+    /**
+     * Feign 请求重试配置。
+     *
+     * @since 2.1.1
+     */
+    @Getter
+    @Setter
+    public static class Retry {
+
+        /**
+         * 可安全重放的 POST 查询路径前缀。例：
+         * {@code retry.setPostQueryPathPrefixes(Arrays.asList("/api/query"))}。
+         * <p>默认空列表，保持只重放 GET、HEAD、OPTIONS 的安全行为。
+         */
+        private List<String> postQueryPathPrefixes = new ArrayList<>();
 
     }
 

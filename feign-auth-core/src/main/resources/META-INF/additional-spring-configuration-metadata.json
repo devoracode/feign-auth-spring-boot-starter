@@ -229,6 +229,11 @@
       "type": "java.lang.Integer",
       "description": "Maximum connections per route in the built-in token request connection pool.",
       "defaultValue": 50
+    },
+    {
+      "name": "feign-auth.retry.post-query-path-prefixes",
+      "type": "java.util.List<java.lang.String>",
+      "description": "Request path prefixes whose POST methods are safe to replay because they are query operations. GET, HEAD and OPTIONS are always retryable. Empty keeps all POST requests non-retryable."
     }
   ],
   "hints": [

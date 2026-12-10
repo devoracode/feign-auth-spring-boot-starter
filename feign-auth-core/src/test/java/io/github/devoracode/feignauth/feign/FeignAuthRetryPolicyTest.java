@@ -4,12 +4,15 @@ import feign.Feign;
 import feign.RequestLine;
 import feign.Response;
 import feign.RetryableException;
+import feign.Retryer;
 import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -30,6 +33,12 @@ class FeignAuthRetryPolicyTest {
 
 		@RequestLine("POST /orders")
 		String create();
+
+		@RequestLine("POST /queries/run")
+		String query();
+
+		@RequestLine("POST /queries-admin")
+		String queryAdmin();
 
 	}
 
@@ -82,9 +91,65 @@ class FeignAuthRetryPolicyTest {
 		assertThat(attempts.get()).isEqualTo(4);
 	}
 
+	@Test
+	void postQueryCanRetryOncePerCallWhenItsPathIsAllowlisted() {
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, "/queries");
+
+		assertThatThrownBy(orders::query).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
+		assertThat(attempts.get()).isEqualTo(2);
+		assertThatThrownBy(orders::query).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
+		assertThat(attempts.get()).isEqualTo(4);
+	}
+
+	@Test
+	void postAllowlistStopsAtPathSegmentBoundaries() {
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, "/queries");
+
+		assertThatThrownBy(orders::queryAdmin).isInstanceOf(RetryableException.class)
+				.hasCauseInstanceOf(IOException.class);
+		assertThat(attempts.get()).isEqualTo(1);
+	}
+
+	@Test
+	void explicitRootPostAllowlistEnablesEveryPost() {
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, "/");
+
+		assertThatThrownBy(orders::create).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
+		assertThat(attempts.get()).isEqualTo(2);
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void configuredPostQueryPrefixesAreUsedByTheDefaultRetryer() {
+		FeignAuthProperties properties = new FeignAuthProperties();
+		properties.getRetry().setPostQueryPathPrefixes(Collections.singletonList("/queries"));
+		FeignClientConfig config = new FeignClientConfig(
+				new ServiceMatcher(properties),
+				mock(ObjectProvider.class),
+				new HeaderManager(),
+				mock(ObjectProvider.class),
+				properties);
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, config.feignAuthRetryer());
+
+		assertThatThrownBy(orders::query).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
+		assertThat(attempts.get()).isEqualTo(2);
+	}
+
 	private static Orders transportFailureClient(AtomicInteger attempts) {
+		return transportFailureClient(attempts, new String[0]);
+	}
+
+	private static Orders transportFailureClient(AtomicInteger attempts, String... postQueryPathPrefixes) {
+		return transportFailureClient(attempts, new SafeMethodRetryer(Arrays.asList(postQueryPathPrefixes)));
+	}
+
+	private static Orders transportFailureClient(AtomicInteger attempts, Retryer retryer) {
 		return Feign.builder()
-				.retryer(new SafeMethodRetryer())
+				.retryer(retryer)
 				.client((request, options) -> {
 					attempts.incrementAndGet();
 					throw new IOException("simulated transport failure");

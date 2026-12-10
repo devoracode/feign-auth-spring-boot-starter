@@ -94,8 +94,8 @@ public class FeignClientConfig implements BeanFactoryAware {
 	/**
 	 * 启动期自检：最终生效的 {@code Retryer} 不是内置的 {@link SafeMethodRetryer} 时告警。
 	 *
-	 * <p>内置重试器只重放 GET、HEAD、OPTIONS；换成别的实现后，写请求（POST/PUT/DELETE）
-	 * 在令牌过期或传输失败时可能被重放——重复下单、重复支付都由此而来。告警只点名事实，
+	 * <p>内置重试器重放 GET、HEAD、OPTIONS，以及配置为安全查询的 POST 路径；换成别的实现后，
+	 * 其他写请求（未放行的 POST/PUT/PATCH/DELETE）在令牌过期或传输失败时也可能被重放。告警只点名事实，
 	 * 不代替使用方做决定：显式声明自己的 {@code Retryer} 本身就是一种接管。
 	 */
 	private void warnIfRetryerReplaced() {
@@ -135,7 +135,7 @@ public class FeignClientConfig implements BeanFactoryAware {
 	@Bean
 	@ConditionalOnMissingBean(value = Retryer.class, search = SearchStrategy.CURRENT)
 	public Retryer feignAuthRetryer() {
-		return new SafeMethodRetryer();
+		return new SafeMethodRetryer(this.properties.getRetry().getPostQueryPathPrefixes());
 	}
 
 }
