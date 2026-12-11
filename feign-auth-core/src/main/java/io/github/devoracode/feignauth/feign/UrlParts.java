@@ -9,7 +9,7 @@ import org.apache.commons.lang3.StringUtils;
 import java.net.URI;
 
 /**
- * 从有效的 HTTP(S) 请求 URL 提取协议、主机、端口与标准化路径，供鉴权注入和过期令牌处理共用。
+ * 从有效的 HTTP(S) 请求 URL 提取协议、主机、端口与标准化路径，供鉴权注入、过期令牌处理和重试策略共用。
  *
  * @author devoracode
  * @since 2.0.0

@@ -91,28 +91,59 @@ class FeignAuthPropertiesTest {
 	}
 
 	@Test
-	void bindsPostQueryRetryPathPrefixes() {
+	void bindsServiceRetryConfiguration() {
 		MutablePropertySources propertySources = new MutablePropertySources();
 		Map<String, Object> values = new LinkedHashMap<>();
-		values.put("feign-auth.retry.post-query-path-prefixes", "/api/query,/api/search");
+		values.put("feign-auth.services.search.retry.strategy", "NEVER_RETRY");
+		values.put("feign-auth.services.search.retry.max-attempts", "3");
+		values.put("feign-auth.services.search.retry.initial-backoff", "250ms");
+		values.put("feign-auth.services.search.retry.max-backoff", "2s");
+		values.put("feign-auth.services.search.retry.retry-on.token-expired", "false");
+		values.put("feign-auth.services.search.retry.retry-on.transport-error", "false");
+		values.put("feign-auth.services.search.retry.always-retry-methods", "GET,POST");
+		values.put("feign-auth.services.search.retry.path-prefixes.POST[0]", "/api/search");
 		propertySources.addLast(new MapPropertySource("retry", values));
 
 		FeignAuthProperties properties = new Binder(ConfigurationPropertySources.from(propertySources))
 				.bind("feign-auth", Bindable.of(FeignAuthProperties.class))
 				.orElseThrow(IllegalStateException::new);
 
-		assertThat(properties.getRetry().getPostQueryPathPrefixes())
-				.containsExactly("/api/query", "/api/search");
+		FeignAuthProperties.Retry retry = properties.getServices().get("search").getRetry();
+		assertThat(retry.getStrategy()).isEqualTo(FeignAuthProperties.Retry.Strategy.NEVER_RETRY);
+		assertThat(retry.getMaxAttempts()).isEqualTo(3);
+		assertThat(retry.getInitialBackoff()).isEqualTo(Duration.ofMillis(250));
+		assertThat(retry.getMaxBackoff()).isEqualTo(Duration.ofSeconds(2));
+		assertThat(retry.getRetryOn().isTokenExpired()).isFalse();
+		assertThat(retry.getRetryOn().isTransportError()).isFalse();
+		assertThat(retry.getAlwaysRetryMethods()).containsExactly("GET", "POST");
+		assertThat(retry.getPathPrefixes()).containsEntry("POST", Collections.singletonList("/api/search"));
 	}
 
 	@Test
-	void rejectsBlankPostQueryRetryPathPrefix() {
+	void serviceRetryDefaultsPreserveSafeBehavior() {
+		FeignAuthProperties.Retry retry = new FeignAuthProperties.Service().getRetry();
+
+		assertThat(retry.getStrategy()).isEqualTo(FeignAuthProperties.Retry.Strategy.DEFAULT);
+		assertThat(retry.getMaxAttempts()).isEqualTo(2);
+		assertThat(retry.getInitialBackoff()).isEqualTo(Duration.ofMillis(100));
+		assertThat(retry.getMaxBackoff()).isEqualTo(Duration.ofSeconds(1));
+		assertThat(retry.getRetryOn().isTokenExpired()).isTrue();
+		assertThat(retry.getRetryOn().isTransportError()).isTrue();
+		assertThat(retry.getAlwaysRetryMethods()).containsExactly("GET", "HEAD", "OPTIONS");
+		assertThat(retry.getPathPrefixes()).isEmpty();
+	}
+
+	@Test
+	void rejectsInvalidServiceRetryConfiguration() {
 		FeignAuthProperties properties = new FeignAuthProperties();
-		properties.getRetry().setPostQueryPathPrefixes(Collections.singletonList(" "));
+		FeignAuthProperties.Service service = new FeignAuthProperties.Service();
+		service.setBaseUrl("https://api.example.com");
+		service.getRetry().setMaxAttempts(0);
+		properties.getServices().put("search", service);
 
 		assertThatThrownBy(properties::afterPropertiesSet)
 				.isInstanceOf(FeignAuthConfigurationException.class)
-				.hasMessageContaining("feign-auth.retry.post-query-path-prefixes");
+				.hasMessageContaining("feign-auth.services.search.retry.max-attempts");
 	}
 
 	@Test

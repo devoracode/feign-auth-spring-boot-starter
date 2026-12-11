@@ -231,12 +231,71 @@
       "defaultValue": 50
     },
     {
-      "name": "feign-auth.retry.post-query-path-prefixes",
+      "name": "feign-auth.services.*.retry.strategy",
+      "type": "io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties$Retry$Strategy",
+      "description": "Service-level retry strategy. DEFAULT delegates to Feign Retryer.Default after method and path filtering. NEVER_RETRY delegates to Feign Retryer.NEVER_RETRY.",
+      "defaultValue": "DEFAULT"
+    },
+    {
+      "name": "feign-auth.services.*.retry.max-attempts",
+      "type": "java.lang.Integer",
+      "description": "Maximum attempts for one Feign invocation, including the first request.",
+      "defaultValue": 2
+    },
+    {
+      "name": "feign-auth.services.*.retry.initial-backoff",
+      "type": "java.time.Duration",
+      "description": "Initial backoff used by Feign Retryer.Default for transport failures.",
+      "defaultValue": "100ms"
+    },
+    {
+      "name": "feign-auth.services.*.retry.max-backoff",
+      "type": "java.time.Duration",
+      "description": "Maximum backoff used by Feign Retryer.Default.",
+      "defaultValue": "1s"
+    },
+    {
+      "name": "feign-auth.services.*.retry.retry-on.token-expired",
+      "type": "java.lang.Boolean",
+      "description": "Whether an OAuth2 token-expiry response can be replayed after the old token has been evicted.",
+      "defaultValue": true
+    },
+    {
+      "name": "feign-auth.services.*.retry.retry-on.transport-error",
+      "type": "java.lang.Boolean",
+      "description": "Whether connection failures and read/write timeouts can be replayed.",
+      "defaultValue": true
+    },
+    {
+      "name": "feign-auth.services.*.retry.always-retry-methods",
       "type": "java.util.List<java.lang.String>",
-      "description": "Request path prefixes whose POST methods are safe to replay because they are query operations. GET, HEAD and OPTIONS are always retryable. Empty keeps all POST requests non-retryable."
+      "description": "HTTP methods that may retry without a path rule. Defaults to GET, HEAD and OPTIONS.",
+      "defaultValue": [
+        "GET",
+        "HEAD",
+        "OPTIONS"
+      ]
+    },
+    {
+      "name": "feign-auth.services.*.retry.path-prefixes",
+      "type": "java.util.Map<java.lang.String, java.util.List<java.lang.String>>",
+      "description": "Method-specific retry path prefixes relative to the service base-url. Prefix matching respects path segment boundaries."
     }
   ],
   "hints": [
+    {
+      "name": "feign-auth.services.*.retry.strategy",
+      "values": [
+        {
+          "value": "DEFAULT",
+          "description": "Use Feign Retryer.Default after applying the starter's service, failure-type, method and path filters."
+        },
+        {
+          "value": "NEVER_RETRY",
+          "description": "Use Feign Retryer.NEVER_RETRY and propagate every retryable failure immediately."
+        }
+      ]
+    },
     {
       "name": "feign-auth.services.*.auth.type",
       "values": [

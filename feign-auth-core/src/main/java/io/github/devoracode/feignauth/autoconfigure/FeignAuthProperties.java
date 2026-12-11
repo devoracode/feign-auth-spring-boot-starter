@@ -4,6 +4,7 @@ import io.github.devoracode.feignauth.exception.FeignAuthConfigurationException;
 import io.github.devoracode.feignauth.support.AuthType;
 import io.github.devoracode.feignauth.support.HttpTimeouts;
 import io.github.devoracode.feignauth.support.PathUtils;
+import feign.Request;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -13,9 +14,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -36,9 +39,6 @@ public class FeignAuthProperties implements InitializingBean {
     /** 取号 HTTP 客户端配置。例：{@code properties.getHttp().setMaxTotal(100)}。 */
     private Http http = new Http();
 
-    /** 请求重试配置。例：{@code properties.getRetry().setPostQueryPathPrefixes(prefixes)}。 */
-    private Retry retry = new Retry();
-
     /** 未匹配服务时是否拒绝请求。例：{@code properties.setFailOnNoMatch(false); properties.isFailOnNoMatch();}。 */
     private boolean failOnNoMatch = true;
 
@@ -58,7 +58,6 @@ public class FeignAuthProperties implements InitializingBean {
     public void afterPropertiesSet() {
         validateHttp(this.getHttp());
         validateCacheProvider(this.getCache());
-        validateRetry(this.getRetry());
         if (isRedisProvider(this.getCache())) {
             validateRedis(this.getCache().getRedis());
         }
@@ -75,11 +74,6 @@ public class FeignAuthProperties implements InitializingBean {
         HttpTimeouts.requirePositive("feign-auth.http.socket-timeout", http.getSocketTimeout());
         requirePositive("feign-auth.http.max-total", http.getMaxTotal());
         requirePositive("feign-auth.http.default-max-per-route", http.getDefaultMaxPerRoute());
-    }
-
-    /** 校验 POST 查询重试白名单，空白项或缺少实际路径段的前缀会在启动期快速失败。 */
-    private static void validateRetry(Retry retry) {
-        validatePathPrefixes("feign-auth.retry.post-query-path-prefixes", retry.getPostQueryPathPrefixes());
     }
 
     /**
@@ -166,6 +160,7 @@ public class FeignAuthProperties implements InitializingBean {
         }
         validateServiceName(name);
         validateServiceBaseUrl(name, service);
+        validateServiceRetry(name, service.getRetry());
         if (service.getAuth() == null) {
             return;
         }
@@ -182,6 +177,58 @@ public class FeignAuthProperties implements InitializingBean {
         validateClientAuthentication(keyPrefix, auth);
         validatePathPrefixes(keyPrefix + "path-prefixes", auth.getPathPrefixes());
         validateClients(keyPrefix + "clients", auth);
+    }
+
+    /** 校验服务级重试策略、退避参数、失败类型、方法和路径白名单。 */
+    private static void validateServiceRetry(String name, Retry retry) {
+        String keyPrefix = "feign-auth.services." + name + ".retry.";
+        if (retry == null) {
+            throw invalid(keyPrefix.substring(0, keyPrefix.length() - 1), null, "must not be null");
+        }
+        if (retry.getStrategy() == null) {
+            throw invalid(keyPrefix + "strategy", null, "must be DEFAULT or NEVER_RETRY");
+        }
+        if (retry.getMaxAttempts() < 1) {
+            throw invalid(keyPrefix + "max-attempts", retry.getMaxAttempts(), "must be greater than or equal to 1");
+        }
+        HttpTimeouts.requirePositive(keyPrefix + "initial-backoff", retry.getInitialBackoff());
+        HttpTimeouts.requirePositive(keyPrefix + "max-backoff", retry.getMaxBackoff());
+        long initialBackoffMillis = HttpTimeouts.toMillis(keyPrefix + "initial-backoff", retry.getInitialBackoff());
+        long maxBackoffMillis = HttpTimeouts.toMillis(keyPrefix + "max-backoff", retry.getMaxBackoff());
+        requirePositive(keyPrefix + "initial-backoff", initialBackoffMillis);
+        requirePositive(keyPrefix + "max-backoff", maxBackoffMillis);
+        if (initialBackoffMillis > maxBackoffMillis) {
+            throw invalid(keyPrefix + "initial-backoff", retry.getInitialBackoff(),
+                    "must not be greater than max-backoff");
+        }
+        if (retry.getRetryOn() == null) {
+            throw invalid(keyPrefix + "retry-on", null, "must not be null");
+        }
+        if (retry.getAlwaysRetryMethods() != null) {
+            for (String method : retry.getAlwaysRetryMethods()) {
+                validateRetryMethod(keyPrefix + "always-retry-methods", method);
+            }
+        }
+        if (retry.getPathPrefixes() != null) {
+            for (Map.Entry<String, List<String>> entry : retry.getPathPrefixes().entrySet()) {
+                String method = validateRetryMethod(keyPrefix + "path-prefixes", entry.getKey());
+                validatePathPrefixes(keyPrefix + "path-prefixes." + method, entry.getValue());
+            }
+        }
+    }
+
+    /** 将配置中的 HTTP 方法名按 Feign 枚举校验，避免拼写错误静默禁用白名单。 */
+    private static String validateRetryMethod(String key, String method) {
+        if (StringUtils.isBlank(method)) {
+            throw invalid(key, method, "must contain valid HTTP method names");
+        }
+        String normalized = method.trim().toUpperCase(Locale.ROOT);
+        try {
+            return Request.HttpMethod.valueOf(normalized).name();
+        }
+        catch (IllegalArgumentException ex) {
+            throw invalid(key, method, "must contain valid HTTP method names");
+        }
     }
 
     private static void validateClients(String keyPrefix, Auth auth) {
@@ -339,15 +386,6 @@ public class FeignAuthProperties implements InitializingBean {
     }
 
     /**
-     * 替换请求重试配置；传入 {@code null} 时恢复默认配置。
-     * <p>例：{@code properties.setRetry(new FeignAuthProperties.Retry())}。
-     * @param retry 请求重试配置，可为 {@code null}
-     */
-    public void setRetry(Retry retry) {
-        this.retry = retry == null ? new Retry() : retry;
-    }
-
-    /**
      * OAuth2 令牌请求内置 Apache HttpClient 的连接池与超时配置。
      */
     @Getter
@@ -375,20 +413,74 @@ public class FeignAuthProperties implements InitializingBean {
     }
 
     /**
-     * Feign 请求重试配置。
+     * 单个服务的 Feign 请求重试配置。
      *
-     * @since 2.1.1
+     * <p>未配置 retry 时整组字段使用下列默认值，因此每个服务只需覆盖需要改变的项。
+     *
+     * @since 2.2.0
      */
     @Getter
     @Setter
     public static class Retry {
 
         /**
-         * 可安全重放的 POST 查询路径前缀。例：
-         * {@code retry.setPostQueryPathPrefixes(Arrays.asList("/api/query"))}。
-         * <p>默认空列表，保持只重放 GET、HEAD、OPTIONS 的安全行为。
+         * 重试策略。{@code DEFAULT} 使用 Feign {@code Retryer.Default} 的退避与次数行为，
+         * {@code NEVER_RETRY} 对应 Feign {@code Retryer.NEVER_RETRY}。
          */
-        private List<String> postQueryPathPrefixes = new ArrayList<>();
+        private Strategy strategy = Strategy.DEFAULT;
+
+        /** 单次调用包含首次请求在内的最大尝试次数。例：{@code retry.setMaxAttempts(3)}。 */
+        private int maxAttempts = 2;
+
+        /** 首次重试前的退避时间。Feign 会按尝试次数递增，并受 {@code maxBackoff} 限制。 */
+        private Duration initialBackoff = Duration.ofMillis(100);
+
+        /** 单次退避等待上限。 */
+        private Duration maxBackoff = Duration.ofSeconds(1);
+
+        /** 允许触发重试的失败类型。 */
+        private RetryOn retryOn = new RetryOn();
+
+        /** 无需配置路径即可重放的方法；默认只包含不会产生业务副作用的读取方法。 */
+        private List<String> alwaysRetryMethods = new ArrayList<>(Arrays.asList("GET", "HEAD", "OPTIONS"));
+
+        /**
+         * 按方法附加的可重放路径前缀，路径相对于该服务的 {@code base-url}。
+         * <p>例：{@code path-prefixes.POST: ["/api/search"]}。
+         */
+        private Map<String, List<String>> pathPrefixes = new LinkedHashMap<>();
+
+        /**
+         * 替换失败类型配置；传入 {@code null} 时恢复默认配置。
+         * @param retryOn 失败类型配置，可为 {@code null}
+         */
+        public void setRetryOn(RetryOn retryOn) {
+            this.retryOn = retryOn == null ? new RetryOn() : retryOn;
+        }
+
+        /** 与 Feign {@code Retryer} 对应的内置策略。 */
+        public enum Strategy {
+
+            /** 使用 Feign {@code Retryer.Default}。 */
+            DEFAULT,
+
+            /** 使用 Feign {@code Retryer.NEVER_RETRY}。 */
+            NEVER_RETRY
+
+        }
+
+    }
+
+    /** 服务级重试可接受的失败类型。 */
+    @Getter
+    @Setter
+    public static class RetryOn {
+
+        /** 是否重放已驱逐旧令牌的 OAuth2 过期响应。 */
+        private boolean tokenExpired = true;
+
+        /** 是否重放连接失败、读写超时等传输异常。 */
+        private boolean transportError = true;
 
     }
 
@@ -456,6 +548,17 @@ public class FeignAuthProperties implements InitializingBean {
 
         /** 服务的鉴权选项。例：{@code service.setAuth(auth); service.getAuth().isOAuth2();}。 */
         private Auth auth = new Auth();
+
+        /** 服务的请求重放策略；未配置字段时使用内置默认值。 */
+        private Retry retry = new Retry();
+
+        /**
+         * 替换服务重试配置；传入 {@code null} 时恢复默认配置。
+         * @param retry 重试配置，可为 {@code null}
+         */
+        public void setRetry(Retry retry) {
+            this.retry = retry == null ? new Retry() : retry;
+        }
 
     }
 

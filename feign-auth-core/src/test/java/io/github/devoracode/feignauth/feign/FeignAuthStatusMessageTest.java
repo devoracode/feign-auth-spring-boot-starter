@@ -31,7 +31,6 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -147,10 +146,9 @@ class FeignAuthStatusMessageTest {
 				.handle("MeasureClient#get", responseWithToken(401, BASE_URL + MEASURE_PATH, "x-token", "used-token")
 						.toBuilder().body(body, null).build());
 
-		assertThat(exception).isInstanceOf(RetryableException.class);
-		// 重放不额外等待：retryAfter 取当前时刻，Retryer 遇到已到点的时刻不会睡。
-		// 但它必须保持非 null —— 自定义 Retryer 靠它区分「令牌过期重放」与「传输失败」
-		// Feign 13 起 retryAfter() 返回 Long 毫秒值，更早版本返回 Date
+		assertThat(exception).isInstanceOf(FeignAuthRetryableException.class);
+		// 重放不额外等待：retryAfter 取当前时刻，Feign Retryer.Default 遇到已到点的时刻不会睡。
+		// Feign 13 起 retryAfter() 返回 Long 毫秒值，更早版本返回 Date；Starter 的分流不依赖该方法。
 		Object retryAfter = ((RetryableException) exception).retryAfter();
 		assertThat(retryAfter).isNotNull();
 		long retryAfterMillis = retryAfter instanceof Date ? ((Date) retryAfter).getTime() : ((Long) retryAfter);
@@ -227,7 +225,7 @@ class FeignAuthStatusMessageTest {
 		Exception exception = handler("measure", service, tokenFetcher).handle("MeasureClient#get", response);
 
 		// 重放路径与上面同口径：业务状态码在消息里，异常本体的状态码是 HTTP 状态码
-		assertThat(exception).isInstanceOf(RetryableException.class);
+		assertThat(exception).isInstanceOf(FeignAuthRetryableException.class);
 		assertThat(((RetryableException) exception).status()).isEqualTo(200);
 		assertThat(messageOf(exception)).contains("421");
 	}

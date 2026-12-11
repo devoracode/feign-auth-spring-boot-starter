@@ -9,7 +9,7 @@
 - 每个配置项的类型、默认值、适用范围与**校验时机**（启动期 / 请求期）
 - 内部工作机制：匹配算法、取号流程、缓存与锁、过期驱逐与重放
 - 按任务组织的场景配方（每条可直接复制）
-- 报错索引与分障路径
+- 报错索引与排障路径
 - 1.x → 2.0.0 升级对照
 
 ### 阅读约定
@@ -39,7 +39,7 @@
 - [12. 扩展点](#12-扩展点)
 - [13. 排障](#13-排障)
 - [14. 生产就绪检查清单](#14-生产就绪检查清单)
-- [15. 升级到 2.0.0](#15-升级到-200)
+- [15. 升级指南](#15-升级指南)
 - [16. 已知限制](#16-已知限制)
 - [附录 A：常量与默认值速查](#附录-a常量与默认值速查)
 - [附录 B：术语表](#附录-b术语表)
@@ -60,7 +60,7 @@
 - `base-url` 按 `scheme://host:port` 归一化匹配（协议和主机名忽略大小写，省略端口时使用默认端口）。若配置了非根路径，请求路径必须等于该路径或位于其子路径下；剥离基础路径后再匹配 `path-prefixes` 或走兜底。
 - 自定义 Token 请求字段名（如 `appId` / `appSecret` 替代 `client_id` / `client_secret`）
 - 从 Token 响应中自定义提取字段路径（如 `data.accessToken`），自动解析过期时间
-- Token 过期自动驱逐缓存（默认 HTTP 401 / 421 / 423；同一 `{service}:{client}` 的驱逐有 30 秒冷却）。默认重试 `GET`、`HEAD`、`OPTIONS`，也可通过 `feign-auth.retry.post-query-path-prefixes` 放行明确可安全重放的 POST 查询路径，详见[重试与请求重放](#97-重试与请求重放)。
+- Token 过期自动驱逐缓存（默认 HTTP 401 / 421 / 423；同一 `{service}:{client}` 的驱逐有 30 秒冷却）。每个服务可单独选择 Feign `Retryer.Default` 或 `Retryer.NEVER_RETRY`，并配置尝试次数、退避、失败类型及可安全重放的方法和路径，详见[重试与请求重放](#97-重试与请求重放)。
 - 支持从响应体中解析业务状态码识别过期令牌（需配置 `response-status-field`，仅对非 2xx 响应生效，详见「过期令牌的识别」）
 - 静态固定 Header：在 YAML 中配置 `request-headers`（业务请求）与 `token-request-headers`（Token 请求）
 - 动态 Header 注入：实现 `HeaderCustomizer` 接口，按服务维度注入任意动态计算的 Header
@@ -173,7 +173,7 @@ Feign 业务请求
 <dependency>
     <groupId>io.github.devoracode</groupId>
     <artifactId>feign-auth-spring-boot-starter</artifactId>
-    <version>2.1.0</version>
+    <version>2.2.0</version>
 </dependency>
 
 <!-- OpenFeign：使用方自行提供 -->
@@ -192,7 +192,7 @@ Feign 业务请求
 ### 3.2 Gradle
 
 ```groovy
-implementation 'io.github.devoracode:feign-auth-spring-boot-starter:2.1.0'
+implementation 'io.github.devoracode:feign-auth-spring-boot-starter:2.2.0'
 implementation 'org.springframework.cloud:spring-cloud-starter-openfeign'
 
 // 仅 provider: redis 需要
@@ -228,7 +228,7 @@ mvn -pl feign-auth-spring-boot-starter -am test \
 mvn dependency:tree -Dincludes=io.github.devoracode
 ```
 
-应输出 `io.github.devoracode:feign-auth-spring-boot-starter:jar:2.1.0`、它传递依赖的 `io.github.devoracode:feign-auth-core`，以及 `org.apache.httpcomponents:httpclient`（取号用的，不需要你声明）。
+应输出 `io.github.devoracode:feign-auth-spring-boot-starter:jar:2.2.0`、它传递依赖的 `io.github.devoracode:feign-auth-core`，以及 `org.apache.httpcomponents:httpclient`（取号用的，不需要你声明）。
 
 ### 3.4 安装后如何确认生效
 
@@ -245,7 +245,7 @@ mvn dependency:tree -Dincludes=io.github.devoracode
 | `oAuth2TokenRequestClient` | `OAuth2TokenRequestClient` | 真正发取号请求的 HTTP 客户端 |
 | `tokenFetcher` | `TokenFetcher` | 取号、缓存、驱逐 |
 
-> `FeignClientConfig` 本身是逐个 `@FeignClient` 子上下文里的配置类，**不在主容器中**。它注册的 `RequestInterceptor` / `ErrorDecoder` / `Retryer` 只作用于挂了它的客户端。`ErrorDecoder` 与 `Retryer` 都带 `@ConditionalOnMissingBean(CURRENT)`：在同一 `@FeignClient(configuration = ...)` 里声明同类型 Bean 即可接管，自定义配置类要排在 `FeignClientConfig` **之前**。
+> `FeignClientConfig` 本身是逐个 `@FeignClient` 子上下文里的配置类，**不在主容器中**。它注册的 `RequestInterceptor` / `ErrorDecoder` / `Retryer` 只作用于挂了它的客户端。`ErrorDecoder` 仍可通过当前客户端子上下文中的同类型 Bean 接管；`Retryer` 固定注册并标记为 `@Primary`，重放差异统一由 `feign-auth.services.<name>.retry` 表达，自定义 `Retryer` 不受支持。
 
 ### 3.5 完整示例工程
 
@@ -256,7 +256,8 @@ mvn dependency:tree -Dincludes=io.github.devoracode
 - **OAuth2**：默认 POST JSON、表单编码 + 自定义字段名（`appId`/`appSecret`）、GET + 查询串凭据、Basic 取号、嵌套 `token-field`、多 Client 按路径前缀路由与默认 Client
 - **API Key**：自定义头名与前缀；同 base-url 的「最长前缀 + 兜底」；同 host 混合 API Key 与 OAuth2
 - **Header**：静态 `request-headers`、业务请求 `HeaderCustomizer`（签名）、取号请求 `HeaderCustomizer`
-- **令牌生命周期**：缓存复用、过期驱逐 + GET 重放、写请求不重放、响应体业务状态码识别过期、30 秒驱逐冷却
+- **令牌生命周期**：缓存复用、过期驱逐 + GET 重放、写请求默认不重放、响应体业务状态码识别过期、30 秒驱逐冷却
+- **重试策略**：服务级 `DEFAULT` / `NEVER_RETRY`、失败类型与方法过滤、POST 查询路径白名单，以及应用上下文自定义 `Retryer` 不覆盖内置策略
 - **其他**：并发下只取一次号、404/500 映射为 `FeignAuthTokenException`、未匹配快速失败与 `fail-on-no-match=false` 放行、data-redis 缺省时仍用本地缓存
 - **Redis**（需真实 Redis，由 `-Dfeign-auth.test.redis-port` 开关）：共享令牌与锁释放
 
@@ -420,13 +421,22 @@ feign-auth:                          # 根键，顶格
     socket-timeout: 10s
     max-total: 200
     default-max-per-route: 50
-  retry:                             # 业务 Feign 请求重试，全局
-    post-query-path-prefixes:        # 默认空列表
-      - /api/query
-      - /api/search
   services:                          # Map：逻辑服务名 → 服务配置
     <name>:
       base-url: https://api.example.com
+      retry:                         # 可选；整组省略时使用内置默认策略
+        strategy: DEFAULT            # DEFAULT | NEVER_RETRY
+        max-attempts: 2
+        initial-backoff: 100ms
+        max-backoff: 1s
+        retry-on:
+          token-expired: true
+          transport-error: true
+        always-retry-methods: [GET, HEAD, OPTIONS]
+        path-prefixes:
+          POST:
+            - /api/query
+            - /api/search
       auth:
         type: oauth2                 # oauth2 | api-key
         # —— OAuth2 专用 ——
@@ -465,25 +475,8 @@ feign-auth:                          # 根键，顶格
 | `feign-auth.fail-on-no-match` | boolean | `true` | 请求未匹配到任何服务时是否快速失败，见 [7.5](#75-未匹配与非法配置) |
 | `feign-auth.cache` | 对象 | — | 令牌缓存与锁，见 [5.7](#57-cache) |
 | `feign-auth.http` | 对象 | — | 取号 HTTP 客户端，见 [5.8](#58-http) |
-| `feign-auth.retry.post-query-path-prefixes` | List\<String\> | 空 | 允许重放的 POST 查询路径前缀。每个前缀按完整请求路径匹配，默认保持 POST 不重放 |
 
-**POST 查询重试白名单**
-
-HTTP 方法本身无法表达 POST 是否只读，因此需要由业务显式列出可安全重放的路径：
-
-```yaml
-feign-auth:
-  retry:
-    post-query-path-prefixes:
-      - /api/query
-      - /api/search
-```
-
-- `GET`、`HEAD`、`OPTIONS` 始终沿用默认重试策略。
-- `POST` 只有最终请求路径等于白名单前缀，或位于其子路径下时才允许重试。例如 `/api/query` 会命中 `/api/query` 和 `/api/query/orders`，不会命中 `/api/query-admin`。
-- `PUT`、`PATCH`、`DELETE` 仍不会重试。
-- 白名单为空时行为与 2.1.0 一致，所有 POST 都不重试。配置 `/` 可显式放行全部 POST，使用前应确认所有接口都可安全重放。
-- 该配置作用于使用 `FeignClientConfig` 的客户端。客户端子上下文若注册了自定义 `Retryer`，仍以自定义 `Retryer` 为准。
+重试属于服务配置，写在 `feign-auth.services.<name>.retry` 下。每个服务可独立选择策略并只覆盖需要修改的字段，整组省略时使用内置默认值，详见 [9.7](#97-重试与请求重放)。
 
 `fail-on-no-match` 的两种行为：
 
@@ -503,14 +496,15 @@ feign-auth:
 |---|---|---|---|
 | `feign-auth.services.<name>.base-url` | String | 匹配所必需 | 服务基础 URL；有效请求 URL 必须匹配其 `scheme://host:port` 和配置的基础路径。必须是非空的、带 scheme 与 host 的 http(s) 绝对地址，否则**启动期**按非法值拒绝 |
 | `feign-auth.services.<name>.auth` | 对象 | OAuth2 / API Key 均必需 | 鉴权配置，见 [5.4](#54-auth-键) |
+| `feign-auth.services.<name>.retry` | 对象 | 否 | 服务级请求重放策略；整组省略时使用默认值，见 [9.7](#97-重试与请求重放) |
 
 **`base-url` 规则：**
 
 - 比较的是 **authority**：`scheme` 与 `host` 忽略大小写，省略端口时补默认端口（`http`→80，`https`→443），因此 `https://api.x.com` 与 `HTTPS://API.X.COM:443` 等价。
 - `base-url` 携带的路径（如 `https://api.x.com/v1`）限定**匹配范围**：仅 `/v1` 和 `/v1/` 下的路径可使用该服务的凭证。匹配后剥离基础路径，再判断 `path-prefixes` 或兜底。省略路径或写根路径 `/` 则不限制目录。
 - 支持的写法：`https://api.x.com`、`https://api.x.com/v1`、`https://api.x.com/v1/`、`http://localhost:8080`。
-- 不可解析的写法（如缺少协议名的 `api.x.com`）**永远匹配不上**，请求期以 `no service config matched` 失败。
-- 服务名建议只使用字母、数字、短横线（Map 键名）。
+- 为空、缺少协议名或 host、或不是 HTTP(S) 的写法的 `base-url` 会在**启动期**被拒绝，并点名具体配置键。
+- 服务名建议只使用字母、数字、短横线（Map 键名）。服务名不得包含 `:`，否则启动期失败——冒号是令牌缓存键与锁键中服务名与 clientId 的定界符。
 
 ### 5.4 `auth` 键
 
@@ -671,7 +665,12 @@ feign-auth:
 | `feign-auth.http.socket-timeout` | 非 null 且 ≥ 1ms |
 | `feign-auth.http.max-total` | > 0 |
 | `feign-auth.http.default-max-per-route` | > 0 |
-| `feign-auth.retry.post-query-path-prefixes` | 不含 null / 空白条目；缺少实际路径段的前缀必须显式写成 `/` |
+| `feign-auth.services.<name>.retry.strategy` | `DEFAULT` / `NEVER_RETRY` |
+| `feign-auth.services.<name>.retry.max-attempts` | ≥ 1 |
+| `feign-auth.services.<name>.retry.initial-backoff` | ≥ 1ms，且不大于 `max-backoff` |
+| `feign-auth.services.<name>.retry.max-backoff` | ≥ 1ms |
+| `feign-auth.services.<name>.retry.always-retry-methods` | 每项必须是合法 HTTP 方法 |
+| `feign-auth.services.<name>.retry.path-prefixes` | 键必须是合法 HTTP 方法；值不含 null / 空白条目；缺少实际路径段的前缀必须显式写成 `/` |
 | `feign-auth.cache.provider` | `local` / `redis`（忽略大小写） |
 | `feign-auth.cache.redis.mode` | `lua` / `commands`（忽略大小写）；仅 `provider=redis` 时校验 |
 | `feign-auth.cache.redis.lock-wait-timeout` | 非 null 且 ≥ 1ms；仅 `provider=redis` 时校验 |
@@ -686,6 +685,7 @@ feign-auth:
 | `feign-auth.services.<name>.auth.clients[i].id` | 同一 OAuth2 服务内已配置的非空白 ID 必须唯一，按原值区分大小写 |
 | `feign-auth.services.<name>.auth.clients[i].path-prefixes` | 不含 null / 空白条目；要匹配所有路径请显式写 `/` |
 | `feign-auth.services.<name>.base-url` | 非空；带 scheme 与 host 的 http(s) 绝对地址 |
+| 服务 Map 键（`services.<name>`） | 不得包含 `:` |
 
 > `client-authentication` **不能为空**：写成 `client-authentication:`（无值）会绑定成 null，启动期按非法值拒绝。
 
@@ -751,7 +751,9 @@ Content-Type: application/json
 **配套规则：**
 
 - 走 Basic 时只摘掉凭据两个字段（字段名取自 `request-fields`，改名后同样生效），`grant_type` 等其他参数照常发送。
-- 已经在 `token-request-headers` 或 `HeaderCustomizer` 里配置了 `Authorization` 时**以你的配置为准**：`feign-auth` 不代发凭据（此时凭据也不会出现在参数里），只在 DEBUG 记一条说明。`post` + `auto` 时凭证仍按参数发送，你设置的 `Authorization` 会原样带到取号请求上。
+- 已经在 `token-request-headers` 或 `HeaderCustomizer` 里配置了 `Authorization` 时**以你的配置为准**，取号请求会原样带上该 Header。
+- 需要生成 Basic 的模式（`get` + `auto`、任意方法的 `basic`）发现已有 `Authorization` 时，Starter 不会再生成 Basic 凭据，也不会把 `client_id` / `client_secret` 放回参数，并记一条 DEBUG。
+- 凭证按参数发送的模式（`post` + `auto`、任意方法的 `parameters`）不受已有 `Authorization` 影响，`client_id` / `client_secret` 仍按对应表格进入请求体或查询串。
 - Basic 按 RFC 6749 §2.3.1 先将 `client_id` 与 `client_secret` 分别做 UTF-8 `application/x-www-form-urlencoded` 编码，再以 `form(id):form(secret)` 的形式做 Base64；空格编码为 `+`，加号、百分号和冒号编码为 `%2B`、`%25`、`%3A`。
 - 显式选择 `parameters` 且 `method: get` 时，凭据会重新回到 URL 中：`feign-auth` 不拦阻，但每次取号记一条 WARN 说明泄露面，便于定位配置来源。
 
@@ -954,7 +956,7 @@ feign-auth:
 
 如果 `base-url` 带基础目录（例如 `https://api.service-a.com/v1`），则请求 `/v1/api/measure/event/1` 用 `/api/measure/event/1` 匹配 Client。读取令牌和过期后驱逐缓存使用同一个服务内路径，实际请求 URL 不变。每个 Client 独立缓存，缓存键 `{服务名}:{clientId}`。
 
-升级时，请检查带基础目录的服务：如果旧配置在 `clients[].path-prefixes` 中重复写了基础目录，需去掉这段前缀，否则可能命中默认 Client 或无法匹配。未配置基础目录的服务不受影响。
+配置带基础目录的服务时，`clients[].path-prefixes` 不要重复写基础目录，否则可能命中默认 Client 或无法匹配。未配置基础目录的服务不受影响。
 
 ### 7.4 路径归一化口径
 
@@ -971,7 +973,7 @@ feign-auth:
 
 前缀列表里的 **null / 空白条目在启动期被拒绝**（点名到 `clients[i]` 下标）：它们归一化后与 `/` 同义，一条笔误的空串会让该凭证悄悄匹配所有路径。要匹配所有路径请显式写 `/`。
 
-匹配不对路径做 URL 解码。为避免不同 HTTP 客户端或网关对路径结构的解释不一致，非根目录的服务不匹配含点段、反斜杠或分号的请求路径；对应的百分号编码也不参与这类服务的匹配，包括编码的 `/`。
+匹配不对路径做 URL 解码。为避免不同 HTTP 客户端或网关对路径结构的解释不一致，具有路径作用域的服务（`base-url` 带路径，或凭证按 `path-prefixes` / 非默认 OAuth2 Client 前缀选取）不匹配含点段、反斜杠或分号的请求路径；对应的百分号编码也不参与这类服务的匹配，包括编码的 `/`。只覆盖 authority 的纯兜底配置不受此限制。
 
 ### 7.5 未匹配与非法配置
 
@@ -1281,7 +1283,7 @@ auth:
 规则：
 
 - `response-status-field` 支持 `data.code` 这样的点分路径；只支持对象字段，不支持数组下标。
-- 值必须是数字或数字字符串，才能与 `expired-token-statuses` 比较。
+- 值必须是可无损转换为 `int` 的 JSON 整数或整数字符串，才能与 `expired-token-statuses` 比较。小数、超出 `int` 范围和普通文本都不会作为有效状态码。
 - 它只在**非 2xx** 响应上生效——`ErrorDecoder` 本来就不会处理 2xx。因此「返回 HTTP 200、却在响应体里报 token 过期」的接口无法通过它识别。
 - Starter 的 `ErrorDecoder` 最多保留错误响应正文的前 **64 KiB**，按实际读取的字节计，不依赖 `Content-Length`。正文超限或读取失败时，已读前缀只用于异常诊断，不据此驱逐令牌；HTTP 状态码命中仍按原规则处理。
 - `expired-token-statuses` 一旦配置就**完全替换**默认值，不会与 `[401, 421, 423]` 合并。留空（`[]`）时默认仍然生效。
@@ -1311,240 +1313,70 @@ auth:
 
 ### 9.7 重试与请求重放
 
-Starter 的默认 Feign `Retryer` 始终允许 `GET`、`HEAD`、`OPTIONS` 重放，并可通过 `feign-auth.retry.post-query-path-prefixes` 放行明确的 POST 查询路径。每次调用含首次最多 2 次尝试（初始退避参数 100ms，等待上限 1s）。它处理两类失败：
+重放策略按第三方服务配置。`feign-auth.services.<name>.retry` 可以只配置需要覆盖的字段，整组省略时使用以下默认值：
 
-1. **Token 过期**：成功驱逐后，允许重放的方法可重新取号并携带新令牌重发。
-2. **传输错误**：Feign 把连接中断、读取超时等 I/O 异常包装成 `RetryableException`，适用同样的方法限制和次数上限。
+| 字段 | 默认值 | 含义 |
+|---|---|---|
+| `strategy` | `DEFAULT` | 使用 Feign `Retryer.Default`，并继续应用失败类型、方法和路径过滤 |
+| `max-attempts` | `2` | 单次调用含首次请求最多尝试 2 次 |
+| `initial-backoff` | `100ms` | `Retryer.Default` 的初始退避 |
+| `max-backoff` | `1s` | `Retryer.Default` 的单次等待上限 |
+| `retry-on.token-expired` | `true` | 成功驱逐旧令牌后允许重放 |
+| `retry-on.transport-error` | `true` | 连接失败、读写超时等传输异常允许重放 |
+| `always-retry-methods` | `GET, HEAD, OPTIONS` | 不加路径条件即可重放的方法 |
+| `path-prefixes` | 空 | 按 HTTP 方法附加的可重放路径，相对服务 `base-url` |
 
-**POST 默认不重放。** 未命中白名单的 `POST` 以及 `PUT`、`PATCH`、`DELETE` 即使收到过期响应或遇到 I/O 异常，也直接把异常交给调用方，不会再次发送。过期令牌仍会驱逐；只添加 `Idempotency-Key` 请求头不会启用重放。
+Starter 为每个 Feign 客户端注册一个 `SafeMethodRetryer`，它在每次失败时从最终请求 URL 解析目标服务并选择该服务的策略。一个 Feign 客户端动态访问多个服务时，各服务不会共用同一套重试参数。`SafeMethodRetryer#clone()` 为每次 Feign 调用建立独立的尝试状态，连续调用和并发调用不会共享重试计数。未匹配到服务时使用内置默认策略。
 
-此限制由 Starter 的默认重试器 `SafeMethodRetryer` 保证。它**只对当前 Feign 客户端子上下文生效**：应用上下文（父上下文）里即使有别的 `Retryer` Bean，也**不会**顶掉它——否则一个与本 Starter 无关的全局重试器就会静默地让写请求被重放。要为某个客户端改用自己的重试策略，把 `Retryer` 声明在该客户端的 `@FeignClient(configuration = ...)` 里（见 [9.8](#98-关闭或自定义重放)）；此时 Starter 会在启动期打一条 WARN 点名该情况。
+`initial-backoff` 与 `max-backoff` 作用于传输失败后的重试。令牌过期并成功驱逐旧令牌后，`Retryer.Default` 收到的是“立即重放”的 `retryAfter`，不会再额外等待一轮退避。
 
 若底层 HTTP 客户端或外层框架另有重试策略，也要检查其写请求重放规则。若读方法实际存在业务副作用，请关闭自动重放。
 
 每次重放都会重新执行 `RequestInterceptor` 和 `HeaderCustomizer`。若定制器必须消费一次性凭据，请关闭重放或确保同一业务请求幂等。
 
-### 9.8 重放策略：默认、关闭与按客户端定制
-
-#### 9.8.1 重试器的作用域是「Feign 客户端」，不是「第三方服务」
-
-Starter 的重试器注册在 `FeignClientConfig` 里，而 `FeignClientConfig` 挂在 `@FeignClient(configuration = ...)` 上 → **每个 Feign 客户端一个 `Retryer`**。
-
-一个 Feign 客户端可以按请求动态指向多个第三方服务（Feign 方法传入动态 `URI`，或前置拦截器改写目标），这些服务**共用**该客户端的 `Retryer`。
-
-所以「不同服务用不同重试策略」的前提是**一个服务一个客户端**（或按策略分组）。若多个服务必须共用一个客户端，就得在自定义 `Retryer` 内部按目标地址分派，见 [9.8.5](#985-进阶按方法或按目标服务分派)。
-
-#### 9.8.2 默认：SafeMethodRetryer
-
-什么都不用配就是默认。每个挂了 `FeignClientConfig` 的客户端都会得到一个 `SafeMethodRetryer`：
-
-| 维度 | 行为 |
-|---|---|
-| 始终允许重放的方法 | `GET`、`HEAD`、`OPTIONS` |
-| 按配置允许重放的 POST | 最终请求路径命中 `feign-auth.retry.post-query-path-prefixes` |
-| 允许重放的来源 | ① Token 过期驱逐成功后的重放；② 连接中断、读取超时等 I/O 异常 |
-| 尝试次数 | 最多 2 次（首次 + 1 次重放），退避 100ms→上限 1s |
-| 其他写请求（未命中白名单的 `POST`、`PUT`/`PATCH`/`DELETE`） | **不重放**，异常直接交给调用方（Token 仍会被驱逐） |
-
-POST 查询接口可以这样配置：
+### 9.8 按服务配置重放
 
 ```yaml
 feign-auth:
-  retry:
-    post-query-path-prefixes:
-      - /api/query
-      - /api/search
+  services:
+    search:
+      base-url: https://search.example.com
+      retry:
+        strategy: DEFAULT
+        max-attempts: 3
+        initial-backoff: 200ms
+        path-prefixes:
+          POST:
+            - /api/search
+
+    payment:
+      base-url: https://payment.example.com
+      retry:
+        strategy: NEVER_RETRY
+
+    catalog:
+      base-url: https://catalog.example.com
+      # 未配置 retry，整组使用内置默认值
 ```
 
-路径按 `String.equals(prefix) || String.startsWith(prefix + "/")` 判断，因此前缀必须落在路径段边界上。配置只影响内置 `SafeMethodRetryer`，客户端子上下文中的自定义 `Retryer` 仍优先。
+`DEFAULT` 表示使用 Feign 自带的 `Retryer.Default`，但 Starter 仍会先检查失败类型、HTTP 方法和路径规则。`NEVER_RETRY` 对应 Feign 的 `Retryer.NEVER_RETRY`，包括 `GET` 在内的所有请求都不重放。
 
-默认重试器的条件是 `@ConditionalOnMissingBean(value = Retryer.class, search = CURRENT)`——**只查该客户端自己的子上下文**。因此：
+`path-prefixes.POST` 只接受相对于该服务 `base-url` 的路径，并按路径段边界匹配。`/api/search` 命中 `/api/search` 与 `/api/search/orders`，不命中 `/api/search-admin`。显式配置 `/` 才会放行该方法的全部路径。
 
-- 应用上下文（父上下文）里的 `Retryer` Bean **不会**顶掉 Starter 的安全默认，它仍治理你其它的 Feign 客户端；
-- 只要在该客户端的子上下文中注册自己的 `Retryer` Bean，Starter 就自动让位，并打一条 WARN 说明「非幂等方法（POST/PUT/DELETE）将随该重试器被重放」。
+只关闭某类失败：
 
-启动期的告警形如：`FeignAuth: 当前生效的 Retryer 是 <类名>，已顶替内置的 SafeMethodRetryer；非幂等方法（POST/PUT/DELETE）将随该重试器被重放……`
-
-#### 9.8.3 为某个客户端换一套策略
-
-写一个普通的 `@Configuration` 类，在里面注册一个 `Retryer` Bean，然后把它放进该 `@FeignClient` 的 `configuration` 数组，**排在 `FeignClientConfig` 前面**：
-
-```java
-@FeignClient(name = "payment", url = "${feign-auth.services.payment.base-url}",
-    configuration = {CustomRetryConfig.class, FeignClientConfig.class})
-public interface PaymentClient { ... }
+```yaml
+feign-auth:
+  services:
+    catalog:
+      base-url: https://catalog.example.com
+      retry:
+        retry-on:
+          transport-error: false
+          token-expired: true
 ```
 
-**数组顺序是硬要求。** `@ConditionalOnMissingBean` 在配置类被处理时求值：自定义配置类排在前，它的 `Retryer` Bean 定义先注册，`FeignClientConfig` 随后求值时就能看到它并让位。顺序写反不会「悄悄用错哪一个」，而是上下文里出现两个 `Retryer`、按类型查找直接失败——**启动即失败**，比静默降级好，但报错信息不直观。若顺序无法保证（例如配置类来自自动装配），给自定义 `Retryer` 加 `@Primary`。
-
-#### 9.8.4 三个常用场景
-
-**场景 A：完全关闭重放**（例如读方法实际有副作用）
-
-```java
-@Configuration
-public class NoReplayConfig {
-
-    @Bean
-    public Retryer noReplayRetryer() {
-        return Retryer.NEVER_RETRY;
-    }
-
-}
-```
-
-这会一并关掉 Token 过期后的那次重放：**驱逐仍会发生**（缓存被清、下次取号拿到新令牌），但当前请求直接把异常抛给业务方。
-
-**场景 B：允许写请求重放**（仅限服务端明确保证幂等的接口）
-
-```java
-@Configuration
-public class PermissiveRetryConfig {
-
-    /**
-     * 放宽写请求重放，但保留「最多 2 次尝试」的上限。
-     * <p>例：{@code @FeignClient(configuration = {PermissiveRetryConfig.class, FeignClientConfig.class})}。
-     * @return 允许写请求重放的重试器
-     */
-    @Bean
-    public Retryer permissiveRetryer() {
-        // 不要用 new Retryer.Default()：无参构造是 5 次尝试，会把写请求重放 5 次
-        return new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2);
-    }
-
-}
-```
-
-`Retryer.Default` 不看请求方法，所有方法一视同仁。用它就等于**同时**放开了写请求的重放——所以只用在服务端保证幂等的客户端上；使用幂等键时，每次尝试必须复用同一个键。
-
-**场景 C：只改次数与退避，并自定义只读方法限制**
-
-内置的方法过滤不在 `Retryer.Default` 里，需要自己实现一份：
-
-```java
-@Configuration
-public class ReadOnlyRetryConfig {
-
-    @Bean
-    public Retryer readOnlyRetryer() {
-        return new ReadOnlyRetryer(new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 3));
-    }
-
-    /** 只允许 GET/HEAD/OPTIONS 重放，次数与退避交给 delegate。 */
-    static final class ReadOnlyRetryer implements Retryer {
-
-        private final Retryer delegate;
-
-        ReadOnlyRetryer(Retryer delegate) {
-            this.delegate = delegate;
-        }
-
-        @Override
-        public void continueOrPropagate(RetryableException e) {
-            Request request = e.request();
-            Request.HttpMethod method = (request != null) ? request.httpMethod() : null;
-            if (method != Request.HttpMethod.GET && method != Request.HttpMethod.HEAD
-                    && method != Request.HttpMethod.OPTIONS) {
-                throw e;
-            }
-            this.delegate.continueOrPropagate(e);
-        }
-
-        @Override
-        public Retryer clone() {
-            // 必须返回新实例：delegate 内部的尝试次数是实例字段，共享会导致并发请求互相偷走重试次数
-            return new ReadOnlyRetryer(this.delegate.clone());
-        }
-
-    }
-
-}
-```
-
-#### 9.8.5 进阶：按方法或按目标服务分派
-
-Feign 的重试器拿得到请求本身——`RetryableException#request()` 里有 `httpMethod()` 和 `url()`。因此一个客户端内也能按目标第三方服务分派策略：
-
-```java
-@Configuration
-public class PerServiceRetryConfig {
-
-    @Bean
-    public Retryer perServiceRetryer() {
-        Map<String, Retryer> byAuthority = new HashMap<>();
-        // api.service-a.com 的写请求服务端保证幂等，允许重放
-        byAuthority.put("api.service-a.com:443", new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2));
-        // 其余服务一律只重放读请求
-        return new DispatchRetryer(byAuthority, new ReadOnlyRetryer(
-                new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2)));
-    }
-
-    /** 按请求目标（scheme://host:port）挑选重试器；挑不到时用兜底的那个。 */
-    static final class DispatchRetryer implements Retryer {
-
-        private final Map<String, Retryer> byAuthority;
-        private final Retryer fallback;
-
-        DispatchRetryer(Map<String, Retryer> byAuthority, Retryer fallback) {
-            this.byAuthority = byAuthority;
-            this.fallback = fallback;
-        }
-
-        @Override
-        public void continueOrPropagate(RetryableException e) {
-            Retryer delegate = pick(e.request());
-            delegate.continueOrPropagate(e);
-        }
-
-        @Override
-        public Retryer clone() {
-            Map<String, Retryer> fresh = new HashMap<>();
-            this.byAuthority.forEach((key, value) -> fresh.put(key, value.clone()));
-            return new DispatchRetryer(fresh, this.fallback.clone());
-        }
-
-        private Retryer pick(Request request) {
-            if (request == null) {
-                return this.fallback;
-            }
-            URI uri = URI.create(request.url());
-            if (uri.getHost() == null) {
-                return this.fallback;
-            }
-            int port = (uri.getPort() > 0) ? uri.getPort() : ("https".equals(uri.getScheme()) ? 443 : 80);
-            String authority = uri.getScheme() + "://" + uri.getHost() + ":" + port;
-            return this.byAuthority.getOrDefault(authority, this.fallback);
-        }
-
-    }
-
-}
-```
-
-示例用到的 import：`feign.Request`、`feign.RetryableException`、`feign.Retryer`、`java.net.URI`、`java.util.HashMap`、`java.util.Map`、`java.util.concurrent.TimeUnit`。
-
-分派器同样要正确实现 `clone()`：Feign 每次调用只 `clone()` 一次，因此 clone 必须给出**干净的尝试计数**，否则并发请求会互相消耗重试次数。
-
-#### 9.8.6 四个必须注意的坑
-
-| 坑 | 说明 |
-|---|---|
-| `new Retryer.Default()` 无参构造 | 是 **5 次尝试**且不限方法。想沿用 `feign-auth` 的 2 次上限就显式写 `new Retryer.Default(100, TimeUnit.SECONDS.toMillis(1), 2)` |
-| `clone()` 返回 `this` | `Retryer.Default` 的尝试次数是**实例字段**，共享会让并发请求互相偷走重试次数——本该重试的请求可能一次都不重试 |
-| 令牌过期重放不额外等待 | Starter 抛 `RetryableException` 时把 `retryAfter` 设为**当前时刻**，重放随即发生：取号是在重放时同步完成的（新令牌就在那次请求里取到），固定等 1 秒只是白等；「401→刷新→401」的循环由 30 秒驱逐冷却兜住。`retryAfter` 仍保持非 null（自定义 `Retryer` 用它区分令牌过期重放与传输失败，见速查表），`Retryer.Default` 遇到已到点的时刻不会睡 |
-| 数组顺序写反 | 上下文里出现两个 `Retryer`，按类型查找失败 → 启动即失败。自定义配置类必须排在 `FeignClientConfig` 前面；顺序无法保证时给自定义 `Retryer` 加 `@Primary` |
-
-#### 9.8.7 速查
-
-| 需求 | 做法 |
-|---|---|
-| 默认且未配置 POST 白名单：只重放读请求 | 什么都不配 |
-| 允许安全重放的 POST 查询 | 配置 `feign-auth.retry.post-query-path-prefixes` |
-| 完全关闭重放 | `Retryer.NEVER_RETRY` |
-| 放开写请求重放（服务端幂等） | `new Retryer.Default(100, 1000, 2)` |
-| 只改次数/退避，保留只读限制 | 自定义 `Retryer` + 自行实现方法过滤（[9.8.4](#984-三个常用场景) 场景 C） |
-| 一个客户端多个服务、各自策略 | 自定义 `Retryer` 按 `request.url()` 分派（[9.8.5](#985-进阶按方法或按目标服务分派)） |
-| 只重放读请求、但令牌过期不重放 | 自定义 `Retryer` 判断 `e.retryAfter() != null`（传输错误的 `RetryableException` 该字段为 `null`，令牌过期重放非 `null`）后决定是否放行 |
+服务没有配置 `retry` 时不需要补字段，全部使用内置默认值。自定义 `Retryer` 不属于受支持的扩展点：`FeignClientConfig` 始终注册并选择 `SafeMethodRetryer`，因此服务差异统一通过上述配置表达，避免客户端配置顺序、父子上下文和全局 Bean 改变实际策略。
 
 ---
 
@@ -1564,16 +1396,17 @@ feign-auth:
     socket-timeout: 10s
     max-total: 200
     default-max-per-route: 50
-  retry:
-    post-query-path-prefixes:
-      - /api/query
-      - /api/search
-
   services:
 
     # OAuth2 — 多 Client，按路径匹配
     measure:
       base-url: https://api.service-a.com
+      retry:
+        strategy: DEFAULT
+        max-attempts: 3
+        path-prefixes:
+          POST:
+            - /api/measure/query
       auth:
         type: oauth2
         token-url: https://api.service-a.com/oauth/token
@@ -1646,7 +1479,7 @@ feign-auth:
 
 ## 11. 场景配方
 
-> 以下均使用 2.0.0 的 `feign-auth` 根键。示例省略了 `@FeignClient` 的 `name` 与方法，只保留关键部分。
+> 以下配置对应 2.2.0。以 `auth` 开头的 YAML 片段需要放到 `feign-auth.services.<name>.auth` 下；完整配置示例省略 `@FeignClient` 的 `name` 与方法，只保留关键部分。
 
 ### 11.1 IdP 协议适配
 
@@ -1980,13 +1813,13 @@ public TokenFetcher tokenFetcher(FeignAuthProperties properties,
 }
 ```
 
-**自定义重试次数**：配置客户端专属的 `Retryer` 时，应同时限制允许重发的方法，见 [9.8](#98-关闭或自定义重放)。
+**自定义重试次数**：在 `feign-auth.services.<name>.retry` 下配置 `strategy`、`max-attempts`、退避和可重放方法，见 [9.7](#97-重试与请求重放)。
 
 ---
 
 ## 12. 扩展点
 
-所有默认 Bean 都带 `@ConditionalOnMissingBean`，可以用同类型 Bean 替换。
+主容器中的默认装配大多带 `@ConditionalOnMissingBean`。`HeaderCustomizer` 采用追加语义；Feign 客户端子上下文中的 `Retryer` 由 Starter 固定提供，不支持用自定义 Bean 接管。
 
 | 扩展点 | 类型 | 替换后 |
 |---|---|---|
@@ -1996,6 +1829,10 @@ public TokenFetcher tokenFetcher(FeignAuthProperties properties,
 | `TokenFetcher` | 类 | 整个取号装配让位：不再注册内置取号客户端，也不触发 Redis 连接校验 |
 | `OAuth2TokenRequestClient` | 类 | 内置 Apache HttpClient 让位 |
 | `ServiceMatcher` / `OAuth2ClientMatcher` / `HeaderManager` | 类 | 可替换，用于自定义匹配策略或完全接管 Header 管线 |
+| `ErrorDecoder` | 接口 | 可在当前 Feign 客户端子上下文中声明同类型 Bean 接管 |
+| `Retryer` | 接口 | 不支持替换。Starter 注册 `@Primary` 的 `SafeMethodRetryer`，重放差异统一使用 `services.<name>.retry` |
+
+自定义 `ErrorDecoder` 接管后，Starter 的令牌过期识别、驱逐和重放信号都不再执行，需要由自定义实现自行处理。
 
 **自定义鉴权路由**：内置 `ServiceMatcher` 将服务内路径传给 `TokenFetcher` 和 `OAuth2ClientMatcher`。自定义 `ServiceMatcher` 可在构造 `ResolvedService` 时传入第三个参数指定该路径；沿用两参数构造方法时仍使用完整请求路径。
 
@@ -2049,9 +1886,9 @@ logging:
 
 确认 `@FeignClient(url = ...)` 展开后的实际 URL 是否为预期的协议、域名、端口。
 
-**第 4 步：取号问题看异常 cause**
+**第 4 步：取号问题看异常类型和状态码**
 
-`FeignAuthTokenException` 的 cause 链里有 IdP 的状态码与正文片段；异常本体也带上了状态码（`e.status()`）与请求信息。
+取号失败先看异常类型、`FeignAuthTokenException` 的消息和 HTTP 状态码。IdP 的 `error_description`、原始响应正文与可能含敏感值的异常 message 会被脱敏，不会进入对外异常或 Starter 日志。
 
 **第 5 步：Redis 模式直接查键**
 
@@ -2095,7 +1932,7 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `API key value is required for service: <name>` | `type: api-key` 但 `value` 为空 | 补 `value` |
 | `FeignAuth: invalid configuration feign-auth.cache.provider=..., must be either 'local' or 'redis'` | provider 拼错/空 | 改为合法值 |
 | `FeignAuth: invalid configuration feign-auth.http.*` | 超时/池大小越界 | 见 [5.8](#58-http) |
-| `FeignAuth: invalid configuration feign-auth.retry.post-query-path-prefixes=...` | POST 查询白名单含 null、空白或缺少实际路径段的项 | 修正路径前缀，或用显式 `/` 放行全部 POST |
+| `FeignAuth: invalid configuration feign-auth.services.<name>.retry.*=...` | 策略、次数、退避、方法名或路径白名单非法 | 按 [9.7](#97-重试与请求重放) 修正服务级 `retry` 配置 |
 | `FeignAuth: invalid configuration feign-auth.services.*.auth.expired-token-statuses=...` | 未配 `response-status-field` 时值不在 100–599 | 改正状态码，或改用 `response-status-field` + 业务码 |
 | `FeignAuth: feign-auth.cache.provider=redis but no RedisConnectionFactory...` | 未引入 data-redis 或排除了 RedisAutoConfiguration | 补依赖并配置 `spring.redis.*`（Boot 3 为 `spring.data.redis.*`），或改 `local` |
 | `Token request failed: 401, error=invalid_client` | IdP 拒绝凭证 | 核对 id/secret、grant-type、认证方式 |
@@ -2126,9 +1963,9 @@ Feign 调用在取号阶段失败时，已经归类的 `FeignAuthConfigurationEx
 | `...feign.FeignAuthStatusHandler` | WARN | 令牌过期驱逐/冷却、读取响应体失败、URL 解析失败（每个响应一条） |
 | `...oauth2.TokenFetcher` | INFO | `fetching new token`、`token evicted` |
 | `...oauth2.TokenFetcher` | WARN | 冷却期内驱逐被抑制 |
-| `...oauth2.OAuth2TokenRequestClient` | WARN / DEBUG | `Failed to close token response: ...`、凭证进查询串（每次取号）、Authorization 已配置所以不代发（DEBUG） |
+| `...oauth2.OAuth2TokenRequestClient` | WARN / DEBUG | `Failed to close token response: ...`、凭证进查询串（每次取号）；需要生成 Basic 时发现已有 Authorization，跳过代发（DEBUG） |
 | `...oauth2.lock.RedisLockProvider` | WARN | 解锁失败，锁会随 TTL 过期 |
-| `...oauth2.store.RedisTokenStore` | WARN | 反序列化失败，已删除坏键 |
+| `...oauth2.store.RedisTokenStore` | WARN | 模板层读取失败时保留键等待 TTL；读到可定位的坏值时尝试比对后清理 |
 
 Starter 的取号失败日志不会回显端点 URL 或响应正文；这不涵盖 Apache HttpClient 的报文调试日志，生产环境应保持关闭。Redis 中仍存有令牌明文，访问控制需自行保证。
 
@@ -2139,7 +1976,7 @@ Starter 的取号失败日志不会回显端点 URL 或响应正文；这不涵�
 - [ ] `token-url` 使用 HTTPS；生产环境不放宽证书校验。
 - [ ] 客户端密钥不写在代码库中，用环境变量/配置中心注入（`${ORDER_SECRET}`）。
 - [ ] `fail-on-no-match` 保持默认 `true`；确需放行时记录到期时间与原因。
-- [ ] 若为写请求启用了自定义重放，服务端已提供幂等保障，且每次尝试复用相同幂等键。
+- [ ] 未把有副作用的写请求放入 `retry.always-retry-methods` 或 `retry.path-prefixes`。确实需要重放时，服务端已提供幂等保障，且每次尝试复用相同幂等键。
 - [ ] `HeaderCustomizer` 无副作用（重试会重复执行）。
 - [ ] 多实例部署使用 `cache.provider: redis`，并确认 Redis 访问控制（令牌为明文）。
 - [ ] `cache.redis.key-prefix` 按应用隔离，避免与其他系统共用键空间。
@@ -2151,11 +1988,13 @@ Starter 的取号失败日志不会回显端点 URL 或响应正文；这不涵�
 
 ---
 
-## 15. 升级到 2.0.0
+## 15. 升级指南
+
+### 15.1 从 1.x 升级到 2.0.0
 
 2.0.0 有四项破坏性变更，升级时逐项检查。
 
-### 15.1 配置根键 `feign` → `feign-auth`
+#### 配置根键 `feign` → `feign-auth`
 
 ```yaml
 # 1.x
@@ -2169,7 +2008,7 @@ feign-auth:
 
 旧键**静默失效**：应用能正常启动，`services` 为空，每个请求运行期抛 `FeignAuthConfigurationException`。必须整片改名，不能只改一部分。
 
-### 15.2 取消全局 `auth` 层
+#### 取消全局 `auth` 层
 
 | 1.x | 2.0.0 |
 |---|---|
@@ -2179,7 +2018,7 @@ feign-auth:
 
 各服务下的 `feign.services.<name>.auth.*` 层级不变，只是根键改为 `feign-auth.services.<name>.auth.*`。
 
-### 15.3 `@FeignClient` 占位符同步改名
+#### `@FeignClient` 占位符同步改名
 
 ```java
 // 1.x
@@ -2190,7 +2029,7 @@ url = "${feign-auth.services.order.base-url}"
 
 这类写法**不会编译报错**，漏改会让 Feign 拿到解析不出的字面量。
 
-### 15.4 环境变量名不变
+#### 环境变量名不变
 
 `SystemEnvironmentPropertyMapper` 映射时会丢掉短横线、把 `.` 换成 `_`，因此：
 
@@ -2202,7 +2041,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 
 注意：`FEIGN_AUTH_...`（带下划线分段）在改名前后都不会生效，不必为其调整。
 
-### 15.5 自定义 `@Bean FeignAuthProperties` 的代码
+#### 自定义 `@Bean FeignAuthProperties` 的代码
 
 `FeignAuthProperties.GlobalAuth`、`getAuth()`、`setAuth()` 已删除，改为：
 
@@ -2213,11 +2052,11 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 
 显式 `setCache(null)` / `setHttp(null)` 会回退默认对象，不会 NPE。
 
-### 15.6 `cache.provider: redis` 的项目补依赖
+#### `cache.provider: redis` 的项目补依赖
 
 `spring-boot-starter-data-redis` 不再传递引入，需在自身 POM 显式声明。漏声明时启动失败并点名 `feign-auth.cache.provider=redis` 与两种修法。
 
-### 15.7 其它可观察变化
+#### 其它可观察变化
 
 - 「凭据进查询串」告警不再去重：每次取号各记一条 WARN（此前按服务只记一次），文案与 logger 名均与 1.19.0 相同。「非 https `token-url`」告警自 2.0.0 起移除，明文端点不再有任何日志提示。
 - 移除热路径 WARN 去重：`fail-on-no-match: false` 时「未匹配到服务」与「请求 URL 无法解析」两类 WARN 改回每个请求一条，不再压成 `DEBUG`。
@@ -2228,8 +2067,8 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 ## 16. 已知限制
 
 1. **`response-status-field` 只在非 2xx 响应上生效**：HTTP 200 但响应体里报 token 过期的接口无法自动识别。
-2. **`response-status-field` 只支持对象路径**，不支持数组下标；值必须能转成整数（数字或数字字符串）。
-3. **取号 HTTP 客户端不自动重试、不跟随 3xx**：连接失败/超时直接抛 `FeignAuthTokenException`；重试交给 Feign `Retryer`。
+2. **`response-status-field` 只支持对象路径**，不支持数组下标；值必须是可无损转换为 `int` 的 JSON 整数或整数字符串。
+3. **取号 HTTP 客户端不自动重试、不跟随 3xx**：连接失败或超时直接抛 `FeignAuthTokenException`；业务 Feign 请求是否重放由对应服务的 `retry` 配置和 `SafeMethodRetryer` 决定。
 4. **`token-url` 缺少协议名或使用非 HTTP 协议**时请求期失败，错误文案不总带配置键（见 [6.6](#66-凭据与传输安全)）。
 5. **改写请求地址必须发生在鉴权拦截之前**：使用动态 `URI` 参数，或确保改写目标的拦截器先执行。支持排序的 Spring Cloud OpenFeign 版本可将改写用的 Bean 拦截器排在本 Starter 的 `Ordered.LOWEST_PRECEDENCE` 之前；不支持排序时优先使用动态 `URI`。
    `HeaderCustomizer` 改写目标会被拒绝。鉴权之后执行的其他拦截器或底层 `Client` 的目标改写、重定向不在此检查范围内，请勿在这些阶段跨目标转发鉴权头。
@@ -2241,7 +2080,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 11. **服务发现（负载均衡名）通常无法匹配**：匹配依赖 target 的真实 scheme/host/port，请显式给 `url` 或接受 `fail-on-no-match` 的放行语义。
 12. **`token-field` 只支持对象键路径**，不支持数组下标。
 13. **`@FeignClient` 的 `name` 与配置中的服务名无绑定**：服务名只用于配置引用、缓存键、日志与定制器。
-14. **2.0.0 的兼容范围**：Spring Boot 2.2.x ~ 3.5.x（Boot 3 需 JDK 17）；CI 矩阵逐个小版本验证（JDK 8 下 Boot 2.2–2.7，JDK 17 下 Boot 3.0–3.5）。
+14. **2.2.0 的兼容范围**：Spring Boot 2.2.x ~ 3.5.x（Boot 3 需 JDK 17）；CI 矩阵逐个小版本验证（JDK 8 下 Boot 2.2–2.7，JDK 17 下 Boot 3.0–3.5）。
 
 ---
 
@@ -2263,7 +2102,14 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | `feign-auth.http.socket-timeout` | `10s` |
 | `feign-auth.http.max-total` | `200` |
 | `feign-auth.http.default-max-per-route` | `50` |
-| `feign-auth.retry.post-query-path-prefixes` | 空列表 |
+| `feign-auth.services.<name>.retry.strategy` | `DEFAULT` |
+| `feign-auth.services.<name>.retry.max-attempts` | `2` |
+| `feign-auth.services.<name>.retry.initial-backoff` | `100ms` |
+| `feign-auth.services.<name>.retry.max-backoff` | `1s` |
+| `feign-auth.services.<name>.retry.retry-on.token-expired` | `true` |
+| `feign-auth.services.<name>.retry.retry-on.transport-error` | `true` |
+| `feign-auth.services.<name>.retry.always-retry-methods` | `GET`, `HEAD`, `OPTIONS` |
+| `feign-auth.services.<name>.retry.path-prefixes` | 空 |
 | `auth.type` | 无默认，**必须写** |
 | `auth.method` | `post` |
 | `auth.client-authentication` | `auto` |
@@ -2292,7 +2138,7 @@ feign-auth.services.x.base-url → FEIGNAUTH_SERVICES_X_BASEURL（新）
 | 本地锁持锁告警阈值 | `10s`（与等待上限同值） | `LocalLockProvider` |
 | 本地锁等待上限 / Redis 锁默认等待上限 | `10s` / `10s` | `LocalLockProvider` / `FeignAuthProperties.Redis` |
 | Redis 锁 TTL / 退避 | `30` 秒 / `50ms` → `400ms` 基准（±25% 抖动，实际 300~500ms） | `RedisLockProvider` |
-| 默认 Retryer | `GET`、`HEAD`、`OPTIONS`，以及命中白名单的 POST；最多 `2` 次尝试，初始退避参数 `100ms`，等待上限 `1s` | `SafeMethodRetryer` |
+| 服务级 Retryer 默认值 | `DEFAULT`；`GET`、`HEAD`、`OPTIONS` 可重放；最多 `2` 次尝试，初始退避 `100ms`，等待上限 `1s`；过期令牌和传输错误均允许 | `SafeMethodRetryer` |
 | URL 派生值缓存上限 | `256` 条 | `ServiceMatcher` |
 | Token 字段查找顺序 | `access_token` → `accessToken` → `token` | `OAuth2TokenResponseParser` |
 | 过期时间字段查找顺序 | `expires_in` → `expiresIn` → `expire_in` → `expireIn` | `OAuth2TokenResponseParser` |

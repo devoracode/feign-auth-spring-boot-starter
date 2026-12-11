@@ -277,14 +277,13 @@ final class FeignAuthStatusHandler {
 	}
 
 	/**
-	 * 令牌过期重放：retryAfter 取当前时刻（Retryer 遇到已到点的时刻不会睡），但必须保持非 null。
-	 *
-	 * <p>自定义 Retryer 用「e.retryAfter() != null」区分「令牌过期重放」与「传输失败」（README §9.8）。
-	 * 异常本体的状态码是 HTTP 状态码：业务状态码（来自 response-status-field）只出现在消息里，
-	 * 否则 e.status() 返回业务码、cause.status() 返回 HTTP 码，两者对不上。
+	 * 令牌过期重放：使用 Starter 的异常标记区分传输失败，并把 retryAfter 设为当前时刻，
+	 * 让 Feign Retryer.Default 不再额外等待。异常本体的状态码是 HTTP 状态码：业务状态码
+	 * （来自 response-status-field）只出现在消息里，否则 e.status() 返回业务码、
+	 * cause.status() 返回 HTTP 码，两者对不上。
 	 */
 	private static RetryableException retryable(Response response, String message) {
-		return new RetryableException(response.status(), message, response.request().httpMethod(), new Date(),
+		return new FeignAuthRetryableException(response.status(), message, response.request().httpMethod(), new Date(),
 				response.request());
 	}
 

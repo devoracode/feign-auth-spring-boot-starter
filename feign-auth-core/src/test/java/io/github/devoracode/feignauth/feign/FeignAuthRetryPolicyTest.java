@@ -9,12 +9,13 @@ import io.github.devoracode.feignauth.autoconfigure.FeignAuthProperties;
 import io.github.devoracode.feignauth.header.HeaderManager;
 import io.github.devoracode.feignauth.oauth2.TokenFetcher;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.ObjectProvider;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -40,14 +41,144 @@ class FeignAuthRetryPolicyTest {
 		@RequestLine("POST /queries-admin")
 		String queryAdmin();
 
+		@RequestLine("POST /catalog/queries/run")
+		String catalogQuery();
+
+		@RequestLine("POST /payments/queries/run")
+		String paymentQuery();
+
 	}
 
 	@Test
-	void expiredWriteTokenIsEvictedWithoutReplayingTheRequest() {
+	void writeIsNotRetriedAfterAnIoFailure() {
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, defaultRetryProperties());
+
+		assertThatThrownBy(orders::create).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
+		assertThat(attempts.get()).isEqualTo(1);
+	}
+
+	@Test
+	void readCanRetryOncePerCallWithTheDefaultServicePolicy() {
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, defaultRetryProperties());
+
+		assertThatThrownBy(orders::list).isInstanceOf(RetryableException.class);
+		assertThat(attempts.get()).isEqualTo(2);
+		assertThatThrownBy(orders::list).isInstanceOf(RetryableException.class);
+		assertThat(attempts.get()).isEqualTo(4);
+	}
+
+	@Test
+	void unmatchedServiceUsesTheBuiltInDefaultPolicy() {
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, new FeignAuthProperties());
+
+		assertThatThrownBy(orders::list).isInstanceOf(RetryableException.class);
+		assertThat(attempts.get()).isEqualTo(2);
+	}
+
+	@Test
+	void postQueryCanRetryWhenItsServicePathIsConfigured() {
+		FeignAuthProperties properties = defaultRetryProperties(retry ->
+				retry.getPathPrefixes().put("POST", Collections.singletonList("/queries")));
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, properties);
+
+		assertThatThrownBy(orders::query).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
+		assertThat(attempts.get()).isEqualTo(2);
+		assertThatThrownBy(orders::query).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
+		assertThat(attempts.get()).isEqualTo(4);
+	}
+
+	@Test
+	void postPathRuleStopsAtPathSegmentBoundaries() {
+		FeignAuthProperties properties = defaultRetryProperties(retry ->
+				retry.getPathPrefixes().put("POST", Collections.singletonList("/queries")));
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, properties);
+
+		assertThatThrownBy(orders::queryAdmin).isInstanceOf(RetryableException.class)
+				.hasCauseInstanceOf(IOException.class);
+		assertThat(attempts.get()).isEqualTo(1);
+	}
+
+	@Test
+	void configuredMethodCanRetryWithoutAPathRule() {
+		FeignAuthProperties properties = defaultRetryProperties(retry ->
+				retry.setAlwaysRetryMethods(Arrays.asList("GET", "HEAD", "OPTIONS", "POST")));
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, properties);
+
+		assertThatThrownBy(orders::create).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
+		assertThat(attempts.get()).isEqualTo(2);
+	}
+
+	@Test
+	void neverRetryStrategyPreventsReadReplay() {
+		FeignAuthProperties properties = defaultRetryProperties(retry ->
+				retry.setStrategy(FeignAuthProperties.Retry.Strategy.NEVER_RETRY));
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, properties);
+
+		assertThatThrownBy(orders::list).isInstanceOf(RetryableException.class);
+		assertThat(attempts.get()).isEqualTo(1);
+	}
+
+	@Test
+	void defaultStrategyUsesConfiguredAttemptCount() {
+		FeignAuthProperties properties = defaultRetryProperties(retry -> {
+			retry.setMaxAttempts(3);
+			retry.setInitialBackoff(Duration.ofMillis(1));
+			retry.setMaxBackoff(Duration.ofMillis(1));
+		});
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, properties);
+
+		assertThatThrownBy(orders::list).isInstanceOf(RetryableException.class);
+		assertThat(attempts.get()).isEqualTo(3);
+	}
+
+	@Test
+	void transportFailuresCanBeExcludedFromReplay() {
+		FeignAuthProperties properties = defaultRetryProperties(retry ->
+				retry.getRetryOn().setTransportError(false));
+		AtomicInteger attempts = new AtomicInteger();
+		Orders orders = transportFailureClient(attempts, properties);
+
+		assertThatThrownBy(orders::list).isInstanceOf(RetryableException.class);
+		assertThat(attempts.get()).isEqualTo(1);
+	}
+
+	@Test
+	void pathRulesAreScopedToTheResolvedService() {
+		FeignAuthProperties properties = retryProperties(service -> {
+			service.getRetry().getPathPrefixes().put("POST", Collections.singletonList("/catalog"));
+			service.getAuth().setPathPrefixes(Collections.singletonList("/catalog"));
+		});
+		FeignAuthProperties.Service payment = apiKeyService();
+		payment.getAuth().setPathPrefixes(Collections.singletonList("/payments"));
+		properties.getServices().put("payment", payment);
+		SafeMethodRetryer retryer = new SafeMethodRetryer(new ServiceMatcher(properties));
+
+		AtomicInteger catalogAttempts = new AtomicInteger();
+		Orders catalog = transportFailureClient(catalogAttempts, retryer);
+		assertThatThrownBy(catalog::catalogQuery).isInstanceOf(RetryableException.class);
+		assertThat(catalogAttempts.get()).isEqualTo(2);
+
+		AtomicInteger paymentAttempts = new AtomicInteger();
+		Orders paymentOrders = transportFailureClient(paymentAttempts, retryer);
+		assertThatThrownBy(paymentOrders::paymentQuery).isInstanceOf(RetryableException.class);
+		assertThat(paymentAttempts.get()).isEqualTo(1);
+	}
+
+	@Test
+	void expiredGetTokenCanBeExcludedFromReplay() {
 		FeignAuthProperties.Service service = new FeignAuthProperties.Service();
 		service.setBaseUrl(BASE_URL);
 		service.getAuth().setType("oauth2");
 		service.getAuth().setClients(Collections.singletonList(new FeignAuthProperties.Client()));
+		service.getRetry().getRetryOn().setTokenExpired(false);
 		FeignAuthProperties properties = new FeignAuthProperties();
 		properties.getServices().put("catalog", service);
 		TokenFetcher tokenFetcher = mock(TokenFetcher.class);
@@ -59,92 +190,46 @@ class FeignAuthRetryPolicyTest {
 		Orders orders = Feign.builder()
 				.requestInterceptor(new FeignAuthRequestInterceptor(matcher, tokenFetcher, new HeaderManager(), properties))
 				.errorDecoder(new FeignAuthErrorDecoder(matcher, tokenFetcher))
-				.retryer(new SafeMethodRetryer())
+				.retryer(new SafeMethodRetryer(matcher))
 				.client((request, options) -> {
 					attempts.incrementAndGet();
 					return Response.builder().request(request).status(401).headers(Collections.emptyMap()).build();
 				})
 				.target(Orders.class, BASE_URL);
 
-		assertThatThrownBy(orders::create).isInstanceOf(RetryableException.class).hasMessageContaining("cache evicted");
+		assertThatThrownBy(orders::list).isInstanceOf(RetryableException.class)
+				.hasMessageContaining("cache evicted");
 		assertThat(attempts.get()).isEqualTo(1);
 		verify(tokenFetcher).invalidateToken("catalog", "/orders", "test-token");
 	}
 
-	@Test
-	void writeIsNotRetriedAfterAnIoFailure() {
-		AtomicInteger attempts = new AtomicInteger();
-		Orders orders = transportFailureClient(attempts);
-
-		assertThatThrownBy(orders::create).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
-		assertThat(attempts.get()).isEqualTo(1);
+	private static FeignAuthProperties defaultRetryProperties() {
+		return retryProperties(service -> {
+		});
 	}
 
-	@Test
-	void readCanRetryOncePerCallAfterAnIoFailure() {
-		AtomicInteger attempts = new AtomicInteger();
-		Orders orders = transportFailureClient(attempts);
-
-		assertThatThrownBy(orders::list).isInstanceOf(RetryableException.class);
-		assertThat(attempts.get()).isEqualTo(2);
-		assertThatThrownBy(orders::list).isInstanceOf(RetryableException.class);
-		assertThat(attempts.get()).isEqualTo(4);
+	private static FeignAuthProperties defaultRetryProperties(Consumer<FeignAuthProperties.Retry> customizer) {
+		return retryProperties(service -> customizer.accept(service.getRetry()));
 	}
 
-	@Test
-	void postQueryCanRetryOncePerCallWhenItsPathIsAllowlisted() {
-		AtomicInteger attempts = new AtomicInteger();
-		Orders orders = transportFailureClient(attempts, "/queries");
-
-		assertThatThrownBy(orders::query).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
-		assertThat(attempts.get()).isEqualTo(2);
-		assertThatThrownBy(orders::query).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
-		assertThat(attempts.get()).isEqualTo(4);
-	}
-
-	@Test
-	void postAllowlistStopsAtPathSegmentBoundaries() {
-		AtomicInteger attempts = new AtomicInteger();
-		Orders orders = transportFailureClient(attempts, "/queries");
-
-		assertThatThrownBy(orders::queryAdmin).isInstanceOf(RetryableException.class)
-				.hasCauseInstanceOf(IOException.class);
-		assertThat(attempts.get()).isEqualTo(1);
-	}
-
-	@Test
-	void explicitRootPostAllowlistEnablesEveryPost() {
-		AtomicInteger attempts = new AtomicInteger();
-		Orders orders = transportFailureClient(attempts, "/");
-
-		assertThatThrownBy(orders::create).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
-		assertThat(attempts.get()).isEqualTo(2);
-	}
-
-	@Test
-	@SuppressWarnings("unchecked")
-	void configuredPostQueryPrefixesAreUsedByTheDefaultRetryer() {
+	private static FeignAuthProperties retryProperties(Consumer<FeignAuthProperties.Service> customizer) {
 		FeignAuthProperties properties = new FeignAuthProperties();
-		properties.getRetry().setPostQueryPathPrefixes(Collections.singletonList("/queries"));
-		FeignClientConfig config = new FeignClientConfig(
-				new ServiceMatcher(properties),
-				mock(ObjectProvider.class),
-				new HeaderManager(),
-				mock(ObjectProvider.class),
-				properties);
-		AtomicInteger attempts = new AtomicInteger();
-		Orders orders = transportFailureClient(attempts, config.feignAuthRetryer());
-
-		assertThatThrownBy(orders::query).isInstanceOf(RetryableException.class).hasCauseInstanceOf(IOException.class);
-		assertThat(attempts.get()).isEqualTo(2);
+		FeignAuthProperties.Service service = apiKeyService();
+		customizer.accept(service);
+		properties.getServices().put("catalog", service);
+		return properties;
 	}
 
-	private static Orders transportFailureClient(AtomicInteger attempts) {
-		return transportFailureClient(attempts, new String[0]);
+	private static FeignAuthProperties.Service apiKeyService() {
+		FeignAuthProperties.Service service = new FeignAuthProperties.Service();
+		service.setBaseUrl(BASE_URL);
+		service.getAuth().setType("api-key");
+		service.getAuth().setValue("test-key");
+		return service;
 	}
 
-	private static Orders transportFailureClient(AtomicInteger attempts, String... postQueryPathPrefixes) {
-		return transportFailureClient(attempts, new SafeMethodRetryer(Arrays.asList(postQueryPathPrefixes)));
+	private static Orders transportFailureClient(AtomicInteger attempts, FeignAuthProperties properties) {
+		return transportFailureClient(attempts, new SafeMethodRetryer(new ServiceMatcher(properties)));
 	}
 
 	private static Orders transportFailureClient(AtomicInteger attempts, Retryer retryer) {

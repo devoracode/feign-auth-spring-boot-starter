@@ -285,7 +285,7 @@ class FeignAuthRequestInterceptorTest {
 		assertThat(warnings.contains(Level.WARN, "sending without auth")).isTrue();
 		assertThat(warnings.contains(Level.WARN, "warned once")).isFalse();
 	}
-		
+
 	@Test
 	void customizerOverwritingTheAuthHeaderIsReportedButStillWins() {
 		FeignAuthProperties.Service service = service("api-key", auth -> {
